@@ -79,3 +79,4 @@ This index lists substantial Codex development prompts in sequence. Each linked 
 75. 2026-11-30 · [Консумация за деня досега (kWh) за eWeLink релетата](0075-ewelink-today-energy.md)
 76. 2026-11-30 · [Таблото е счупено – GET /api/v1/properties/1/dashboard връща 500](0076-fix-dashboard-500.md)
 77. 2026-11-30 · [Моментна PV мощност в картите на отделните инвертори (изглед „Поток“)](0077-flow-inverter-pv-power.md)
+78. 2026-11-30 · [Записване на резултатите от задачите в папка prompt-results](0078-prompt-results.md)
