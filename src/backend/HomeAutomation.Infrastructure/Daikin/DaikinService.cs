@@ -38,11 +38,13 @@ public sealed class DaikinService
     private readonly TimeProvider clock;
     private readonly ILogger<DaikinService> logger;
     private readonly IMonitoringDashboardNotifier dashboard;
+    private readonly HeatPumpEnergyStore? energy;
 
     internal DaikinService(DaikinOptions options, DaikinStore store, DaikinClient client, DaikinSecrets secrets,
         DaikinGate gate, DaikinConfirmationSchedule confirmation, TelemetryWriter telemetry, IMonitoringReader permissions,
-        TimeProvider clock, ILogger<DaikinService> logger, IMonitoringDashboardNotifier dashboard)
+        TimeProvider clock, ILogger<DaikinService> logger, IMonitoringDashboardNotifier dashboard, HeatPumpEnergyStore? energy = null)
     {
+        this.energy = energy;
         this.options = options;
         this.store = store;
         this.client = client;
@@ -63,6 +65,7 @@ public sealed class DaikinService
         services.AddHostedService<DaikinConfirmationWorker>();
         services.AddScoped<DaikinStore>();
         services.AddScoped<DaikinSecrets>();
+        services.AddScoped<HeatPumpEnergyStore>();
         services.AddHttpClient<DaikinClient>(http =>
         {
             http.Timeout = TimeSpan.FromSeconds(15);
@@ -73,7 +76,8 @@ public sealed class DaikinService
             provider.GetRequiredService<DaikinClient>(), provider.GetRequiredService<DaikinSecrets>(), provider.GetRequiredService<DaikinGate>(),
             provider.GetRequiredService<DaikinConfirmationSchedule>(), provider.GetRequiredService<TelemetryWriter>(),
             provider.GetRequiredService<IMonitoringReader>(), provider.GetRequiredService<TimeProvider>(),
-            provider.GetRequiredService<ILogger<DaikinService>>(), provider.GetRequiredService<IMonitoringDashboardNotifier>()));
+            provider.GetRequiredService<ILogger<DaikinService>>(), provider.GetRequiredService<IMonitoringDashboardNotifier>(),
+            provider.GetRequiredService<HeatPumpEnergyStore>()));
     }
 
     public string AuthorizationUrl(string state, string? challenge) => client.Authorize(state, challenge);
@@ -108,6 +112,13 @@ public sealed class DaikinService
 
     public Task<DaikinWaterHistory> WaterHistoryAsync(long property, string id, CancellationToken ct) =>
         store.WaterHistoryAsync(property, id, ct);
+
+    /// <summary>Stored heating energy of an assigned heat pump. Reads the database only; null when the device is not one.</summary>
+    public async Task<HeatPumpEnergyView?> HeatPumpEnergyAsync(long property, string id, string resolution, DateOnly? from, DateOnly? to,
+        bool includeRaw, CancellationToken ct) =>
+        energy is null ? null : await energy.ReadAsync(property, id, resolution, from, to, includeRaw, ct);
+
+    public Task<bool> HeatPumpEnergyReadyAsync(CancellationToken ct) => energy?.ReadyAsync(ct) ?? Task.FromResult(false);
 
     public async Task ConnectAsync(string user, string code, string? verifier, CancellationToken ct)
     {
@@ -353,6 +364,16 @@ public sealed class DaikinService
             if (assigned?.PropertyId is { } propertyId)
                 await StoreTelemetryAsync(propertyId, assigned.RoomId, device, ct);
             await store.SaveSnapshotAsync(owner, device, ct);
+            if (assigned?.PropertyId is not null && device.Equipment == DaikinEquipment.HeatPump && device.Consumption is not null &&
+                energy is not null)
+            {
+                // Energy buckets ride on this poll only; a failure here must not interrupt telemetry or command confirmation.
+                try { await energy.SaveAsync(assigned.Id, device, ct); }
+                catch (Exception error) when (error is not OperationCanceledException)
+                {
+                    logger.LogWarning(6210, "Heat-pump energy buckets were not stored: {Error}.", error.GetType().Name);
+                }
+            }
             if (assigned?.PropertyId is not null &&
                 CanUseForManualCommand(device, clock.GetUtcNow(), TimeSpan.FromMinutes(options.FreshMinutes)))
             {

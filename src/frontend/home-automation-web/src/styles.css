@@ -640,3 +640,25 @@ h3 { font-size: .98rem; font-weight: 650; }
 .ewelink-card[data-offline] .daikin-big { color: #5f6b78; }
 .action-menu-check { display: inline-block; width: 1.2em; color: var(--green); font-weight: 700; }
 .ewelink-card .daikin-name { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
+
+/* Heat-pump consumption dialog. */
+.daikin-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.daikin-buttons > :not(button) { flex-basis: 100%; }
+.dialog.dialog-wide { width: min(760px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); overflow: auto; }
+.modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.modal-close { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 8px; color: var(--muted); }
+.modal-close:hover, .modal-close:focus-visible { background: #eef3f7; color: var(--card-foreground); }
+.energy-dialog { display: grid; gap: 10px; }
+.energy-dialog .monitor-view-toggle { justify-self: start; }
+.energy-totals { font-size: .92rem; }
+.energy-note { font-size: .82rem; }
+.energy-chart { width: 100%; min-height: 260px; }
+.energy-tip { display: grid; gap: 2px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: #fff;
+  box-shadow: 0 4px 14px rgb(25 37 54 / .12); font-size: .8rem; }
+.energy-tip em { color: var(--chip-warn-fg); font-style: normal; font-weight: 650; }
+.energy-summary { font-size: .8rem; }
+.energy-raw { border-top: 1px solid #e8edf1; padding-top: 6px; font-size: .8rem; }
+.energy-raw summary { cursor: pointer; font-weight: 650; color: #30485d; min-height: 32px; display: flex; align-items: center; }
+.energy-raw h4 { margin: 8px 0 4px; font-size: .82rem; }
+.energy-raw-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 2px 12px; margin: 0; padding: 0; list-style: none; }
+.energy-raw-list li { display: flex; justify-content: space-between; gap: 8px; font-variant-numeric: tabular-nums; }

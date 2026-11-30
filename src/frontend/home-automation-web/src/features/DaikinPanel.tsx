@@ -1,7 +1,7 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router'
-import { AirVent, Check, Lock, Minus, Plus, Power, ThermometerSun, Droplet, X } from 'lucide-react'
+import { AirVent, ChartColumn, Check, Lock, Minus, Plus, Power, ThermometerSun, Droplet, X } from 'lucide-react'
 import { api, ApiError } from '../shared/api'
 import { ActionMenu } from '../shared/ActionMenu'
 import { ConfirmDialog } from '../shared/ConfirmDialog'
@@ -12,6 +12,8 @@ import { AssignHere } from './AssignHere'
 import { HistoryChart } from './Energy'
 import { DeviceCardOrder, useDevicePreferences } from './DeviceCardOrder'
 import { TileIcon } from './TileIcon'
+import { Modal } from '../shared/Modal'
+import { energySummary } from './daikin/energy'
 import { CardHead, CardViewToggle, ControlFeedback, Details, ReadOnlyChip, StatusDot, useCardView, type Feedback } from './cards/CardParts'
 import { ChoiceMenu } from './daikin/ChoiceMenu'
 import { FanIcon, HeatPumpGlyph, ModeIcon, Spinner } from './daikin/icons'
@@ -395,7 +397,10 @@ function HeatPumpCard({ device, property, detailed }: { device: DaikinDevice; pr
       <StateChip label="Предупреждение" value={water?.warning} problem="Предупреждение: активно" tone="warn" />
       <StateChip label="Авария" value={water?.emergency} problem="Авария: активна" tone="alarm" />
     </div>
-    <WaterHistory device={device} property={property} />
+    <div className="daikin-buttons">
+      <WaterHistory device={device} property={property} />
+      <HeatPumpEnergyButton device={device} property={property} detailed={detailed} />
+    </div>
     <Details open={detailed} rows={[
       ...sourceRows(device, property.timeZone),
       ['Управление на отоплението', water?.controlMode ? humanize(water.controlMode) : '—'],
@@ -404,6 +409,28 @@ function HeatPumpCard({ device, property, detailed }: { device: DaikinDevice; pr
       ['Захранване', device.power ? formatValue('power', device.power) : '—'],
     ]} />
   </Card>
+}
+
+const HeatPumpEnergyDialog = lazy(() => import('./daikin/HeatPumpEnergyDialog'))
+
+/** Opens the read-only heating energy dialog; in the detailed page view it also shows today, yesterday and 7 days. */
+function HeatPumpEnergyButton({ device, property, detailed }: { device: DaikinDevice; property: Property; detailed: boolean }) {
+  const [open, setOpen] = useState(false)
+  const summary = useQuery({
+    queryKey: ['property', property.id, 'heatpump-energy', device.id, 'day', 'summary'],
+    queryFn: ({ signal }) => api.daikinHeatPumpEnergy(property.id, device.id, 'day', {}, signal),
+    enabled: detailed, refetchInterval: 15 * 60_000, retry: false,
+  })
+  return <>
+    <Button variant="outline" className="daikin-history-toggle" aria-haspopup="dialog" onClick={() => setOpen(true)}>
+      <ChartColumn size={16} aria-hidden />Консумация</Button>
+    {detailed && summary.data && <p className="muted energy-summary">{energySummary(summary.data)}</p>}
+    <Modal open={open} title={`Консумация · ${device.name}`} wide onClose={() => setOpen(false)}>
+      <Suspense fallback={<p role="status">Зареждане…</p>}>
+        <HeatPumpEnergyDialog property={property} device={device.id} />
+      </Suspense>
+    </Modal>
+  </>
 }
 
 function WaterHistory({ device, property }: { device: DaikinDevice; property: Property }) {

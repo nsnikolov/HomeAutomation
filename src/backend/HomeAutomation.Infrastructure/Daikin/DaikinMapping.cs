@@ -25,11 +25,24 @@ internal sealed record DaikinDevice(string Gateway, string Point, string Name, s
     decimal? Target, decimal? Humidity, decimal? Fan, string? FanMode, DaikinControls Controls, string? Fault,
     DaikinEquipment Equipment = DaikinEquipment.Unknown, DaikinWater? Water = null, bool? Available = null,
     DateTimeOffset? GatewayTimestamp = null, DateTimeOffset? ProviderReceivedAt = null, bool InvalidSourceTime = false,
-    bool CachedResponse = false, decimal? FixedFan = null)
+    bool CachedResponse = false, decimal? FixedFan = null, DaikinConsumption? Consumption = null)
 {
     // Fan stays the active fixed speed (null outside fixed mode); FixedFan is the stored fixed speed in any fan mode.
     public string ExternalId => Gateway + ":" + Point;
 }
+
+/// <summary>
+/// One ONECTA consumption series. Each array holds the previous period first and the current period second (the layout the
+/// open-source ONECTA client library documents): <c>D</c> 24 two-hour buckets (yesterday, today), <c>W</c> 14 days (last week,
+/// this week, Monday first), <c>M</c> 24 months (last year, this year, January first). Null is a bucket the provider has not
+/// published; zero is a published zero.
+/// </summary>
+public sealed record DaikinEnergySeries(decimal?[]? D, decimal?[]? W, decimal?[]? M);
+
+/// <param name="ElectricalHeating">consumptionData.electrical.heating, verified in kWh.</param>
+/// <param name="HeatProduced">consumptionData.thermal.heating when ONECTA supplies it in kWh. Not returned by the observed Altherma.</param>
+/// <param name="Keys">Every source.purpose pair the response carried, for diagnostics.</param>
+public sealed record DaikinConsumption(DaikinEnergySeries? ElectricalHeating, DaikinEnergySeries? HeatProduced, string[] Keys);
 
 public sealed record DaikinCommand(string Operation, string Value, string? ExpectedMode = null);
 internal sealed record DaikinChange(string Characteristic, string? Path, object Value, bool AlreadyApplied);
@@ -113,7 +126,8 @@ internal static class DaikinMapping
                             fanMode == "fixed" || fanModes.Contains("fixed") ? Range(speed) : null, fanModes)
                         : ReadOnlyControls, fault, equipment, water, Available: true, GatewayTimestamp: gatewayTimestamp,
                     ProviderReceivedAt: received, InvalidSourceTime: invalidSource, CachedResponse: cachedResponse,
-                    FixedFan: storedSpeed);
+                    FixedFan: storedSpeed,
+                    Consumption: equipment == DaikinEquipment.HeatPump ? Consumption(point.Node("consumptionData").Value()) : null);
                 if (!devices.TryAdd(device.ExternalId, device)) throw new DaikinFailure("duplicateIdentity");
             }
         }
@@ -146,6 +160,33 @@ internal static class DaikinMapping
 
     private static bool CanSelectFanMode(DaikinDevice device, string value) =>
         value is "auto" or "quiet" or "fixed" && (device.Controls.FanModes ?? []).Contains(value);
+
+    /// <summary>Reads consumptionData.value; a series is kept only with a kWh unit and arrays of the documented lengths.</summary>
+    internal static DaikinConsumption? Consumption(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.Object) return null;
+        var keys = new List<string>();
+        foreach (var source in value.EnumerateObject())
+            if (source.Value.ValueKind == JsonValueKind.Object)
+                foreach (var purpose in source.Value.EnumerateObject())
+                    if (purpose.Value.ValueKind == JsonValueKind.Object) keys.Add($"{source.Name}.{purpose.Name}");
+        var electrical = Series(value.Node("electrical"));
+        var heat = Series(value.Node("thermal"));
+        return electrical is null && heat is null && keys.Count == 0 ? null : new(electrical, heat, keys.Order(StringComparer.Ordinal).ToArray());
+
+        static DaikinEnergySeries? Series(JsonElement source)
+        {
+            if (source.Node("unit").Text() != "kWh" || source.Node("heating") is not { ValueKind: JsonValueKind.Object } heating) return null;
+            var series = new DaikinEnergySeries(Buckets(heating.Node("d"), 24), Buckets(heating.Node("w"), 14), Buckets(heating.Node("m"), 24));
+            return series.D is null && series.W is null && series.M is null ? null : series;
+        }
+
+        static decimal?[]? Buckets(JsonElement array, int length)
+        {
+            if (array.ValueKind != JsonValueKind.Array || array.GetArrayLength() != length) return null;
+            return array.EnumerateArray().Select(item => item.Number() is >= 0 and <= 1_000_000 and var number ? number : (decimal?)null).ToArray();
+        }
+    }
 
     private static bool IsCelsius(JsonElement characteristic) => characteristic.Node("unit").Text() is "C" or "°C";
 

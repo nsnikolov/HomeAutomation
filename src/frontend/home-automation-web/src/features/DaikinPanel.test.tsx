@@ -4,7 +4,8 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DaikinDeviceCard, DaikinPanel } from './DaikinPanel'
-import type { DaikinDevice, DaikinOutcome } from '../shared/types'
+import type { DaikinDevice, DaikinOutcome, HeatPumpEnergyView } from '../shared/types'
+import { energySummary, intervalLabel, missingHeatNote } from './daikin/energy'
 import { api, ApiError } from '../shared/api'
 import { daikinSummary, daikinViewKey, fanChoices, fanCurrent, statusTone, summaryText } from './daikin/model'
 
@@ -322,7 +323,7 @@ describe('heat pump', () => {
     expect(within(card).getByText('38 °C')).toBeInTheDocument()
     expect(within(card).getByText('Предупреждение: OK')).toHaveAttribute('data-tone', 'ok')
     expect(within(card).getByText('Авария: активна')).toHaveAttribute('data-tone', 'alarm')
-    expect(within(card).getAllByRole('button').map(button => button.textContent)).toEqual(['Show water history'])
+    expect(within(card).getAllByRole('button').map(button => button.textContent)).toEqual(['Show water history', 'Консумация'])
     expect(within(card).queryByRole('group', { name: 'Целева температура' })).not.toBeInTheDocument()
     expect(within(card).getByText('Управление на отоплението').closest('details')).not.toHaveAttribute('open')
   })
@@ -362,5 +363,67 @@ describe('page', () => {
     expect(await screen.findByRole('button', { name: 'Подробно' })).toHaveAttribute('aria-pressed', 'true')
     expect(document.querySelector('.daikin-grid')).toBeInTheDocument()
     expect(command).not.toHaveBeenCalled()
+  })
+})
+
+describe('heat-pump consumption', () => {
+  const heatPump: DaikinDevice = { ...device, id: 'altherma', name: 'Altherma', equipment: 'heatPump',
+    controls: { power: [], modes: [], temperature: null, fan: null },
+    water: { leaving: 41, target: 38, targetRange: null, controlMode: null, setpointMode: null, warning: false, emergency: false,
+      providerUnit: 'C', targetAdvertisedWritable: false } }
+  const point = (localStart: string, localEnd: string, electricalKwh: number, patch = {}) => ({ localStart, localEnd,
+    startUtc: localStart + 'Z', endUtc: localEnd + 'Z', electricalKwh, heatKwh: null, cop: null, preliminary: false, ...patch })
+  const energy = (resolution: HeatPumpEnergyView['resolution'], points: HeatPumpEnergyView['points'], patch: Partial<HeatPumpEnergyView> = {}): HeatPumpEnergyView => ({
+    resolution, timeZone: 'Europe/Sofia', from: '2026-11-24', to: '2026-11-30', heatAvailable: false, points, sourceAt: null,
+    totals: { electricalKwh: points.reduce((sum, item) => sum + (item.electricalKwh ?? 0), 0), heatKwh: null, cop: null,
+      preliminary: points.some(item => item.preliminary) }, ...patch })
+  const days = energy('day', [point('2026-11-29T00:00:00', '2026-11-30T00:00:00', 12.5),
+    point('2026-11-30T00:00:00', '2026-12-01T00:00:00', 3.25, { preliminary: true })])
+  const weeks = energy('week', [point('2026-11-23T00:00:00', '2026-11-30T00:00:00', 80.5)])
+
+  it('opens a read-only popup and switches between 2 часа, Ден and Седмица', async () => {
+    const read = vi.spyOn(api, 'daikinHeatPumpEnergy').mockImplementation(async (_id, _device, resolution) =>
+      resolution === 'week' ? weeks : resolution === '2h' ? energy('2h', [point('2026-11-30T14:00:00', '2026-11-30T16:00:00', 0.4)]) : days)
+    view(heatPump)
+    fireEvent.click(screen.getByRole('button', { name: 'Консумация' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Консумация · Altherma' })
+    const table = await within(dialog).findByRole('table', { name: 'Консумация по интервали' })
+    expect(within(table).getByText('Sun 29 Nov').closest('tr')).toHaveTextContent('12.5 kWh')
+    expect(within(table).getByText('Mon 30 Nov').closest('tr')).toHaveTextContent('Предварителна стойност')
+    expect(within(dialog).getByText(missingHeatNote)).toBeInTheDocument()
+    expect(within(dialog).queryByText(/COP/)).not.toBeInTheDocument()
+    expect(read).toHaveBeenLastCalledWith(1, 'altherma', 'day', { raw: true }, expect.anything())
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Седмица' }))
+    expect(await within(dialog).findByText('23–29 Nov')).toBeInTheDocument()
+    expect(within(dialog).getByText('Ток 80.5 kWh')).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: '2 часа' }))
+    expect(await within(dialog).findByText('30 Nov, 14:00–16:00')).toBeInTheDocument()
+    expect(read.mock.calls.map(call => call[2])).toEqual(['day', 'week', '2h'])
+
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(command).not.toHaveBeenCalled()
+  })
+
+  it('shows heat and COP only when a heat series exists', async () => {
+    vi.spyOn(api, 'daikinHeatPumpEnergy').mockResolvedValue(energy('day',
+      [point('2026-11-29T00:00:00', '2026-11-30T00:00:00', 10, { heatKwh: 32, cop: 3.2 })],
+      { heatAvailable: true, totals: { electricalKwh: 10, heatKwh: 32, cop: 3.2, preliminary: false } }))
+    view(heatPump)
+    fireEvent.click(screen.getByRole('button', { name: 'Консумация' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(await within(dialog).findByText(/Среден COP 3.20/)).toBeInTheDocument()
+    expect(within(dialog).queryByText(missingHeatNote)).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('table')).toHaveTextContent('32 kWh')
+  })
+
+  it('summarizes today, yesterday and seven days in the detailed view', async () => {
+    vi.spyOn(api, 'daikinHeatPumpEnergy').mockResolvedValue(days)
+    render(wrap(<DaikinDeviceCard device={heatPump} property={property} writes detailed />))
+    expect(await screen.findByText('днес 3.25 kWh · вчера 12.5 kWh · 7 дни 15.75 kWh')).toBeInTheDocument()
+    expect(energySummary(days)).toBe('днес 3.25 kWh · вчера 12.5 kWh · 7 дни 15.75 kWh')
+    expect(intervalLabel({ localStart: '2026-11-30T22:00:00', localEnd: '2026-12-01T00:00:00' }, '2h')).toBe('30 Nov, 22:00–00:00')
+    expect(intervalLabel({ localStart: '2026-11-30T00:00:00', localEnd: '2026-12-07T00:00:00' }, 'week')).toBe('30 Nov – 6 Dec')
   })
 })

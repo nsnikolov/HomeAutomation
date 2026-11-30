@@ -1,4 +1,4 @@
-import type { DaikinOutcome, DaikinState, DaikinWaterHistory, Device, DevicePageKey, DevicePreferences, EwelinkRelayOutcome, EwelinkState, GrowattState, Health, Metric, Point, Property, PropertyState, Room, SensorHistory, SensorPeriod, TuyaState } from './types'
+import type { DaikinOutcome, DaikinState, DaikinWaterHistory, HeatPumpEnergyResolution, HeatPumpEnergyView, Device, DevicePageKey, DevicePreferences, EwelinkRelayOutcome, EwelinkState, GrowattState, Health, Metric, Point, Property, PropertyState, Room, SensorHistory, SensorPeriod, TuyaState } from './types'
 import type { DashboardGroup, DashboardSnapshot, DashboardSource } from './types'
 import type { ConfigurationView, ProviderConfigurationUpdate } from './types'
 import type {
@@ -157,6 +157,15 @@ export const api = {
   refreshTuya: (id: number) => providerAction<void>('tuya', id, 'refresh'),
   assignTuya: (id: number, device: string, roomId: number | null) =>
     providerAction<void>('tuya', id, `devices/${device}/assign`, { roomId }),
+  /** Stored heating energy of a heat pump (read-only, never calls ONECTA). Omitted dates use the server defaults. */
+  daikinHeatPumpEnergy: (id: number, device: string, resolution: HeatPumpEnergyResolution,
+    options: { from?: string; to?: string; raw?: boolean } = {}, signal?: AbortSignal) => {
+    const query = new URLSearchParams({ resolution })
+    if (options.from) query.set('from', options.from)
+    if (options.to) query.set('to', options.to)
+    if (options.raw) query.set('raw', 'true')
+    return request<HeatPumpEnergyView>(`/daikin/${id}/devices/${device}/heatpump-energy?${query}`, { signal })
+  },
   daikinWaterHistory: (id: number, device: string, signal?: AbortSignal) =>
     request<DaikinWaterHistory>(`/daikin/${id}/devices/${device}/water-history`, { signal }),
   device: (id: number, device: number, signal?: AbortSignal) =>

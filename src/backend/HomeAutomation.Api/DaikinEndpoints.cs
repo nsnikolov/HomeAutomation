@@ -175,6 +175,22 @@ internal static class DaikinEndpoints
                 ? Results.Ok(await service.WaterHistoryAsync(property, device.ToString("N"), ct))
                 : Results.NotFound());
 
+        // Read-only: stored heating energy of an assigned heat pump; never calls ONECTA. resolution = 2h | day | week.
+        group.MapGet("/devices/{device:guid}/heatpump-energy", async (long property, Guid device, string? resolution, DateOnly? from,
+            DateOnly? to, bool? raw, DaikinService service, DaikinOptions options, Migrations migrations, CancellationToken ct) =>
+        {
+            if (!options.IsConfigured || !await migrations.VerifyAsync(ct, includeDaikin: true)) return Results.NotFound();
+            if (!await service.HeatPumpEnergyReadyAsync(ct)) return Results.Json(new { status = "waitingForSchema" }, statusCode: 503);
+            var kind = resolution ?? "day";
+            if (kind is not ("2h" or "day" or "week")) return Results.BadRequest();
+            try
+            {
+                return await service.HeatPumpEnergyAsync(property, device.ToString("N"), kind, from, to, raw == true, ct) is { } view
+                    ? Results.Ok(view) : Results.NotFound();
+            }
+            catch (ArgumentOutOfRangeException) { return Results.BadRequest(); }
+        });
+
         group.MapPost("/devices/{device:guid}/commands", async (HttpContext http, long property, Guid device, DaikinCommand command,
             DaikinService service, CancellationToken ct) => Results.Ok(await service.CommandAsync(User(http), property,
                 device.ToString("N"), command, ct))).RequireRateLimiting("session");

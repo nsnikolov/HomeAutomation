@@ -170,6 +170,20 @@ export type DaikinDevice = {
     providerUnit: string | null; targetAdvertisedWritable: boolean | null
   } | null
 }
+/** One bar of stored heat-pump energy; times are property-local wall clock (no offset) plus the exact UTC instants. */
+export type HeatPumpEnergyPoint = {
+  localStart: string; localEnd: string; startUtc: string; endUtc: string
+  electricalKwh: number | null; heatKwh: number | null; cop: number | null; preliminary: boolean
+}
+export type HeatPumpEnergyResolution = '2h' | 'day' | 'week'
+export type HeatPumpEnergyView = {
+  resolution: HeatPumpEnergyResolution; timeZone: string; from: string; to: string; heatAvailable: boolean
+  points: HeatPumpEnergyPoint[]
+  totals: { electricalKwh: number | null; heatKwh: number | null; cop: number | null; preliminary: boolean }
+  sourceAt: string | null
+  raw?: { kind: string; array: 'd' | 'w' | 'm'; buckets: { index: number; localStart: string; localEnd: string; value: number | null }[] }[] | null
+  consumptionKeys?: string[] | null
+}
 export type DaikinWaterHistory = { pollSeconds: number; series: { metric: Metric; points: Point[] }[] }
 export type DaikinState = {
   status: string; lastSuccess: string | null; manage: boolean; writes: boolean
