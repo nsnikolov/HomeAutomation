@@ -1,10 +1,12 @@
 using System.Globalization;
+using System.Text.Json;
 using Dapper;
 using HomeAutomation.Application;
 using HomeAutomation.Domain;
 using HomeAutomation.Infrastructure.Daikin;
 using HomeAutomation.Infrastructure.Ewelink;
 using HomeAutomation.Infrastructure.Tuya;
+using Microsoft.Extensions.Logging;
 using MySqlConnector;
 using static HomeAutomation.Infrastructure.MySql.Database;
 
@@ -14,9 +16,9 @@ internal static class DashboardSources
 {
     /// <summary>Physical sources, plus logical sources when migration 018 is applied.</summary>
     public static async Task<DashboardSource[]> ReadAsync(MySqlTransaction tx, long property, TuyaOptions tuya, bool includeSimulator,
-        CancellationToken ct, bool logical = false)
+        CancellationToken ct, bool logical = false, ILogger? logger = null)
     {
-        var physical = await ReadPhysicalAsync(tx, property, tuya, includeSimulator, ct);
+        var physical = await ReadPhysicalAsync(tx, property, tuya, includeSimulator, ct, logger);
         var sources = physical.Select(item => item.Source);
         if (logical) sources = sources.Concat((await LogicalAsync(tx, property, physical, ct)).Select(item => item.Source));
         return sources.ToArray();
@@ -71,8 +73,13 @@ internal static class DashboardSources
 
     /// <summary>Provider sources annotated with the core device and endpoint they report for.</summary>
     /// <param name="includeSimulator">Simulated series are listed only while the opt-in simulator is enabled.</param>
+    /// <remarks>
+    /// Provider rows use the dashboard's own <see cref="ProviderRow"/>, never a provider store record, so a change to a provider's
+    /// storage row cannot break the dashboard. A device whose snapshot cannot be read or projected is logged and skipped: its
+    /// tiles show that the source is unavailable while every other tile still loads.
+    /// </remarks>
     internal static async Task<List<PhysicalSource>> ReadPhysicalAsync(MySqlTransaction tx, long property, TuyaOptions tuya, bool includeSimulator,
-        CancellationToken ct)
+        CancellationToken ct, ILogger? logger = null)
     {
         using var rows = await tx.Connection!.QueryMultipleAsync(Query("""
             SELECT s.id AS Id,s.source_key AS Provider,d.id AS DeviceId,COALESCE(d.display_name,d.name) AS DeviceName,e.name AS Channel,
@@ -93,7 +100,7 @@ internal static class DashboardSources
             FROM daikin_devices d JOIN daikin_account a ON a.id=1 AND a.owner_id=d.owner_id
             WHERE d.property_id=@property AND d.snapshot IS NOT NULL;
             SELECT d.public_id AS Id,d.external_id AS ExternalId,d.property_id AS PropertyId,d.room_id AS RoomId,
-                d.snapshot AS Snapshot,d.relay_write_enabled AS RelayWriteEnabled
+                d.snapshot AS Snapshot
             FROM ewelink_devices d JOIN ewelink_account a ON a.id=1 AND a.owner_id=d.owner_id
             WHERE d.property_id=@property;
             SELECT public_id AS Id,external_id AS ExternalId,property_id AS PropertyId,room_id AS RoomId,snapshot AS Snapshot
@@ -117,20 +124,35 @@ internal static class DashboardSources
             """, ct, new { property, scope = tuya.IsConfigured ? tuya.Scope : null, simulator = includeSimulator ? "simulator" : "growatt" }, tx));
 
         var canonical = await rows.ReadAsync<SeriesRow>();
-        var daikin = await rows.ReadAsync<DaikinRow>();
-        var ewelink = await rows.ReadAsync<EwelinkRow>();
-        var tuyaDevices = await rows.ReadAsync<TuyaRow>();
+        var daikin = await rows.ReadAsync<ProviderRow>();
+        var ewelink = await rows.ReadAsync<ProviderRow>();
+        var tuyaDevices = await rows.ReadAsync<ProviderRow>();
         var reports = (await rows.ReadAsync<TuyaReport>()).ToLookup(report => (report.DeviceId, report.Point, report.Metric));
         var bindings = (await rows.ReadAsync<BindingRow>()).ToLookup(row => (row.Provider, row.ExternalId));
         return canonical.SelectMany(ProjectSeries)
-            .Concat(daikin.SelectMany(row => row.Device is { Available: not false } device
-                ? Annotate("daikin", row.ExternalId, ProjectDaikin(row.Id, device, property)) : []))
-            .Concat(ewelink.SelectMany(row => Annotate("ewelink", row.ExternalId, ProjectEwelink(row.Id, row.Device, property))))
-            .Concat(tuyaDevices.SelectMany(row => Annotate("tuya", row.ExternalId, ProjectTuya(row, reports, property))))
+            .Concat(daikin.SelectMany(row => Guard("daikin", row, () =>
+                JsonSerializer.Deserialize<DaikinDevice>(row.Snapshot!) is { Available: not false } device
+                    ? Annotate("daikin", row.ExternalId, ProjectDaikin(row.Id, device, property)) : [])))
+            .Concat(ewelink.SelectMany(row => Guard("ewelink", row, () =>
+                Annotate("ewelink", row.ExternalId, ProjectEwelink(row.Id, JsonSerializer.Deserialize<EwelinkDevice>(row.Snapshot!)!, property)))))
+            .Concat(tuyaDevices.SelectMany(row => Guard("tuya", row, () => Annotate("tuya", row.ExternalId,
+                ProjectTuya(new TuyaRow(row.Id, row.ExternalId, row.PropertyId, row.RoomId, row.Snapshot!), reports, property)))))
             .OrderBy(source => source.Source.Provider, StringComparer.Ordinal)
             .ThenBy(source => source.Source.DeviceName, StringComparer.OrdinalIgnoreCase)
             .ThenBy(source => source.Source.Metric)
             .ThenBy(source => source.Source.Key, StringComparer.Ordinal).ToList();
+
+        // One device's unreadable or unexpected snapshot must never fail the whole dashboard.
+        List<PhysicalSource> Guard(string provider, ProviderRow row, Func<IEnumerable<PhysicalSource>> project)
+        {
+            try { return project().ToList(); }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                logger?.LogWarning(7210, "Dashboard skipped {Provider} device {DeviceId}: its snapshot could not be read ({Error}).",
+                    provider, row.Id, error.GetType().Name);
+                return [];
+            }
+        }
 
         IEnumerable<PhysicalSource> ProjectSeries(SeriesRow row)
         {
@@ -218,6 +240,8 @@ internal static class DashboardSources
 
     private sealed record SeriesRow(long Id, string Provider, long DeviceId, string DeviceName, string Channel, string Metric,
         DateTime? ObservedAt, double? Number, bool? Flag, string? Code, long EndpointId);
+    /// <summary>The dashboard's own provider device row (Daikin, eWeLink, Tuya); independent of the provider stores' records.</summary>
+    private sealed record ProviderRow(string Id, string ExternalId, long? PropertyId, long? RoomId, string? Snapshot);
     private sealed record TuyaReport(string DeviceId, string Point, string Metric, DateTime ObservedAt, double? Number);
     private sealed record BindingRow(string Provider, string ExternalId, long DeviceId, long EndpointId, string EndpointKey, string? DisplayName);
     private sealed record LogicalRow(long Id, string Name, DateTime? ArchivedAt);
