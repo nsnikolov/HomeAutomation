@@ -103,6 +103,16 @@ public sealed class Migrations(Database database, ILogger<Migrations>? logger = 
     private const string LogicalManagementMigration = ".019_logical_device_management.sql";
     private const string AlertsMigration = ".021_alerts_and_notifications.sql";
     private const string HeatPumpEnergyMigration = ".024_heatpump_energy.sql";
+    private const string DeviceEnergyMigration = ".025_device_energy_days.sql";
+    private bool deviceEnergyReady;
+
+    /// <summary>Stored daily device energy is optional until migration 025 is applied. Other readiness checks ignore it.</summary>
+    public async Task<bool> VerifyDeviceEnergyAsync(CancellationToken ct)
+    {
+        if (deviceEnergyReady) return true;
+        deviceEnergyReady = await RecordedAsync([DeviceEnergyMigration], ct);
+        return deviceEnergyReady;
+    }
     private bool heatPumpEnergyReady;
 
     /// <summary>Stored heat-pump energy buckets are optional until migration 024 is applied. Other readiness checks ignore it.</summary>
@@ -188,6 +198,7 @@ public sealed class Migrations(Database database, ILogger<Migrations>? logger = 
                 !name.EndsWith(LogicalManagementMigration, StringComparison.Ordinal) &&
                 !name.EndsWith(AlertsMigration, StringComparison.Ordinal) &&
                 !name.EndsWith(HeatPumpEnergyMigration, StringComparison.Ordinal) &&
+                !name.EndsWith(DeviceEnergyMigration, StringComparison.Ordinal) &&
                 !ConfigurationMigrations.Contains(name, StringComparer.Ordinal) &&
                 (includeTuya || !name.EndsWith(".005_tuya_cloud.sql", StringComparison.Ordinal)) &&
                 (includeDashboard || !name.EndsWith(".011_monitoring_dashboard.sql", StringComparison.Ordinal)) &&

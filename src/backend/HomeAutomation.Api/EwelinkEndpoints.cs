@@ -110,9 +110,17 @@ internal static class EwelinkEndpoints
             }
         });
         propertyRoutes.MapGet("/", async (HttpContext http, long property, EwelinkService service, EwelinkOptions options,
-            IPropertyManagement management, CancellationToken ct) =>
+            IPropertyManagement management, IDeviceEnergyDays energy, CancellationToken ct) =>
         {
             var view = await service.ViewAsync(User(http), property, options.IsOperator(http.User.Identity?.Name), ct);
+            // Today's stored energy (computed every 15 minutes from stored telemetry; this read never computes or calls eWeLink).
+            if (view.Devices.Any(device => device.DeviceId is not null))
+            {
+                var today = await energy.TodayAsync(property, ct);
+                if (today.Count > 0)
+                    view = view with { Devices = view.Devices.Select(device => device.DeviceId is { } id && today.TryGetValue(id, out var day)
+                        ? device with { TodayEnergy = day } : device).ToArray() };
+            }
             // Only an Owner may change whether commands need a confirmation; the PUT enforces it again.
             return view.Devices.Count > 0 && await management.IsOwnerAsync(User(http), property, ct)
                 ? view with { CanConfigureConfirmation = true } : view;

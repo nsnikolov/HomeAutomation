@@ -662,3 +662,4 @@ h3 { font-size: .98rem; font-weight: 650; }
 .energy-raw h4 { margin: 8px 0 4px; font-size: .82rem; }
 .energy-raw-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 2px 12px; margin: 0; padding: 0; list-style: none; }
 .energy-raw-list li { display: flex; justify-content: space-between; gap: 8px; font-variant-numeric: tabular-nums; }
+.ewelink-today { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: .84rem; color: #3d4d61; }

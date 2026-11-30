@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError } from '../shared/api'
-import type { EwelinkDevice, EwelinkState } from '../shared/types'
+import type { DeviceEnergyDay, EwelinkDevice, EwelinkState } from '../shared/types'
 import { EwelinkPanel, ewelinkSummary, ewelinkViewKey } from './EwelinkPanel'
 
 // The relay command layer is always mocked: nothing here can reach eWeLink or a relay.
@@ -254,5 +254,47 @@ describe('page', () => {
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
     fireEvent.click(button)
     await waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith(1, 'new', null))
+  })
+})
+
+describe('today energy', () => {
+  const day = (patch: Partial<DeviceEnergyDay>): DeviceEnergyDay => ({ deviceId: 679, date: '2026-11-30', source: 'estimated', kwh: 3.42,
+    status: 'incomplete', coverage: 0.78, coveredSeconds: 0, elapsedSeconds: 0, dayStart: '2026-11-29T22:00:00Z', dayEnd: '2026-11-30T22:00:00Z',
+    computedAt: '2026-11-30T21:45:00Z', ...patch })
+  const row = (name: string) => screen.getByRole('heading', { name }).closest('.ewelink-card')!.querySelector('.ewelink-today') as HTMLElement
+
+  it('shows a measured value, an estimate chip with coverage, and “—” with the reason when data is short', async () => {
+    vi.spyOn(api, 'ewelink').mockResolvedValue(state([
+      relay({ id: 'a', name: 'Boiler', todayEnergy: day({ source: 'measured', status: 'measured', coverage: 1 }) }),
+      relay({ id: 'b', name: 'Cooker', todayEnergy: day({}) }),
+      relay({ id: 'c', name: 'Heatpump', todayEnergy: day({ kwh: 0.07, coverage: 0.06 }) }),
+      relay({ id: 'd', name: 'Inverter out', todayEnergy: day({ source: 'none', kwh: null, status: 'noData', coverage: 0 }) }),
+      relay({ id: 'e', name: 'Inverter In', todayEnergy: null }),
+    ]))
+    view()
+    await screen.findByRole('heading', { name: 'Boiler' })
+    expect(row('Boiler')).toHaveTextContent('Днес: 3.42 kWh')
+    expect(row('Boiler')).toHaveAttribute('title', 'Измерено от устройството · обновено 23:45')
+    expect(within(row('Boiler')).queryByText('оценка')).not.toBeInTheDocument()
+
+    expect(row('Cooker')).toHaveTextContent('Днес: 3.42 kWh')
+    expect(within(row('Cooker')).getByText('оценка')).toHaveAttribute('title',
+      'Изчислено от моментната мощност · покритие 78% от деня · обновено 23:45')
+
+    expect(row('Heatpump')).toHaveTextContent(/^Днес: —/)
+    expect(row('Heatpump').getAttribute('title')).toMatch(/покриват само 6% от изминалата част от деня/)
+    expect(row('Inverter out')).toHaveTextContent(/^Днес: —/)
+    expect(row('Inverter out')).toHaveAttribute('title', 'Няма записана мощност от полунощ · обновено 23:45')
+    expect(row('Inverter In')).toHaveTextContent(/^Днес: —/)
+    expect(row('Inverter In').getAttribute('title')).toMatch(/още не е изчислена/)
+    expect(document.body.textContent).not.toMatch(/UTC|21:45/)
+  })
+
+  it('omits the row on a device that reports no power', async () => {
+    vi.spyOn(api, 'ewelink').mockResolvedValue(state([relay({ id: 'thr', name: 'THR pipe heater', relayCapable: false, measurements: [
+      { metric: 'temperature', unit: '°C', observedAt: now(), number: 4.5, flag: null, code: null, quality: 'fresh' }] })]))
+    view()
+    const card = (await screen.findByRole('heading', { name: 'THR pipe heater' })).closest('.ewelink-card')!
+    expect(card.querySelector('.ewelink-today')).toBeNull()
   })
 })

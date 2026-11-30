@@ -119,6 +119,14 @@ export type EwelinkDevice = {
   relayCapable?: boolean
   /** Presentation kind from the device settings or derived from the model, for example boiler or relay. */
   icon?: string | null
+  /** Today's stored energy (property-local day), recomputed about every 15 minutes from stored telemetry. */
+  todayEnergy?: DeviceEnergyDay | null
+}
+/** measured = device energy counter; estimated = active power integrated over covered time (coverage of the elapsed day). */
+export type DeviceEnergyDay = {
+  deviceId: number; date: string; source: 'measured' | 'estimated' | 'none'; kwh: number | null
+  status: 'measured' | 'estimated' | 'incomplete' | 'noData'; coverage: number; coveredSeconds: number; elapsedSeconds: number
+  dayStart: string; dayEnd: string; computedAt: string
 }
 export type EwelinkState = {
   status: string; manage: boolean; lastSuccess: string | null; nextSync: string | null; lastAttempt?: string | null

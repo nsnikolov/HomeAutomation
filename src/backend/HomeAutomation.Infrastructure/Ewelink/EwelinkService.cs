@@ -17,7 +17,8 @@ public sealed record EwelinkDeviceView(string Id, string Name, string Model, lon
     bool RequiresRelayConfirmation = false, EwelinkRelayOutcome? RelayCommand = null, string? RelayControlStatus = null,
     IReadOnlyList<Metric>? SocketMetrics = null, bool? ObservedRelay = null, DateTimeOffset? ObservedRelayAt = null,
     ReadingQuality? ObservedRelayQuality = null, EwelinkElectricalStatus? ElectricalReporting = null,
-    IReadOnlyList<Metric>? ServerReceivedMetrics = null, long? DeviceId = null, string? Icon = null, bool RelayCapable = false);
+    IReadOnlyList<Metric>? ServerReceivedMetrics = null, long? DeviceId = null, string? Icon = null, bool RelayCapable = false,
+    DeviceEnergyDay? TodayEnergy = null);
 public sealed record EwelinkView(string Status, bool Manage, DateTimeOffset? LastSuccess, DateTimeOffset? NextSync,
     IReadOnlyList<EwelinkDeviceView> Devices, IReadOnlyList<EwelinkDeviceView> Unassigned, DateTimeOffset? LastAttempt = null,
     bool CanViewLiveElectrical = false, bool CanConfigureConfirmation = false);

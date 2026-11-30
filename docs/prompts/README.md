@@ -76,3 +76,4 @@ This index lists substantial Codex development prompts in sequence. Each linked 
 72. 2026-11-29 · [Смяна на режима на вентилатора за климатиците Daikin и премахване на UTC часа от tooltip-а на таблото](0072-daikin-fan-mode-and-dashboard-tooltip-time.md)
 73. 2026-11-29 · [Нов дизайн на eWeLink Cloud, потвърждение за ON/OFF по устройство и защита от трептене при алармите](0073-ewelink-redesign-confirmation-alert-flapping.md)
 74. 2026-11-29 · [Консумация на ток за термопомпата Altherma: съхранение, агрегиране и popup](0074-altherma-heating-energy.md)
+75. 2026-11-30 · [Консумация за деня досега (kWh) за eWeLink релетата](0075-ewelink-today-energy.md)

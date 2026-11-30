@@ -16,6 +16,7 @@ import { ago, CardHead, CardViewToggle, ControlFeedback, Details, lastData, Read
   type Feedback, type StatusTone } from './cards/CardParts'
 import { Spinner } from './daikin/icons'
 import { DeviceKindIcon } from './ewelink/icons'
+import { TodayEnergy } from './ewelink/TodayEnergy'
 import { useEwelinkElectricalViewer } from './useEwelinkElectricalViewer'
 
 export const ewelinkViewKey = 'homeautomation:ewelink-view'
@@ -307,6 +308,7 @@ const EwelinkCard = memo(function EwelinkCard({ device, property, assignable, ma
       {current && <span title="Ток"><CurrentGlyph size={15} aria-hidden /> {shown(current)}</span>}
       {humidity && <span title="Влажност"><Droplet size={15} aria-hidden /> {shown(humidity)}</span>}
     </p>}
+    {supported.includes('activePower') && <TodayEnergy energy={device.todayEnergy} timeZone={property.timeZone} />}
     <ConfirmDialog open={asking !== null} title={`${asking ? 'Включи' : 'Изключи'} ${device.name}?`} confirmLabel={asking ? 'Включи' : 'Изключи'}
       cancelLabel="Отказ" destructive={asking === false} onCancel={() => setAsking(null)}
       onConfirm={async () => {
