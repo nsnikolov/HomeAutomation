@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import type { DashboardGroup, DashboardReading, DashboardSource, Metric } from '../shared/types'
 import { DashboardGroups } from './DashboardWidgets'
 import { getTileIcon } from './dashboardTileIcons'
+import { formatMoment } from '../shared/utils'
 import { BatteryLevelGlyph, TileIcon } from './TileIcon'
 
 describe('getTileIcon', () => {
@@ -104,6 +105,28 @@ describe('dashboard tiles', () => {
       values: ['soc', 'heat', 'staleSoc', 'pv'].map(key => ({ id: key, sourceKey: key, label: `Етикет ${key}` })),
     }],
   }]
+
+  it('shows the reading time in the property time zone without the UTC instant', () => {
+    const observedAt = '2026-11-29T20:55:00Z'
+    const at = Date.parse(observedAt)
+    const local = formatMoment(observedAt, 'Europe/Sofia')
+    expect(local).not.toBe(formatMoment(observedAt, 'UTC'))
+    expect(local).toMatch(/22:55|10:55/)
+    const one = new Map([['t', { ...source('t', 'temperature', '°C', reading({ number: 21 })), reading: {
+      number: 21, flag: null, code: null, observedAt, provenance: 'provider' as const } }]])
+    const tile = (mode: 'compact' | 'detailed') => render(<MemoryRouter><DashboardGroups sources={one} now={at + 60000}
+      property={{ id: 3, name: 'P', timeZone: 'Europe/Sofia' }} views={new Map([['w', { mode, expanded: true }]])}
+      onViewChange={() => {}} groups={[{ id: 'g', title: 'Къща', hidden: false, collapsed: false, widgets: [{ id: 'w', title: 'Стая', mode, navigationSource: null,
+        values: [{ id: 't', sourceKey: 't', label: 'Температура' }] }] }]} /></MemoryRouter>)
+    const { container, unmount } = tile('compact')
+    const title = container.querySelector('.monitor-measure strong')!.getAttribute('title')!
+    expect(title).toContain(local)
+    expect(title).not.toMatch(/UTC|GMT|20:55|T20|Z\b|\(/)
+    unmount()
+    const detailed = tile('detailed').container.querySelector('.monitor-measure-detail time')!
+    expect(detailed).toHaveTextContent(local)
+    expect(detailed).toHaveAttribute('dateTime', observedAt)
+  })
 
   it.each(['compact', 'detailed'] as const)('shows a decorative badge before each label in %s view', mode => {
     const { container } = render(<MemoryRouter><DashboardGroups groups={groups(mode)} sources={sources}

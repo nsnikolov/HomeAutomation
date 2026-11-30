@@ -148,7 +148,11 @@ export type DaikinDevice = {
   observedAt: string; sourceAt: string | null; quality: Quality; providerReceivedAt?: string | null
   power: string | null; mode: string | null; indoor: number | null; outdoor: number | null; target: number | null
   humidity: number | null; fan: number | null; fanMode: string | null; fault: string | null
-  controls: { power: string[]; modes: string[]; temperature: DaikinRange | null; fan: DaikinRange | null }
+  controls: {
+    power: string[]; modes: string[]; temperature: DaikinRange | null; fan: DaikinRange | null
+    /** Writable fanSpeed.currentMode values (auto, quiet, fixed) for the current operating mode; absent in older responses. */
+    fanModes?: string[] | null
+  }
   command: DaikinOutcome | null
   openCommands?: DaikinOutcome[]
   equipment: 'unknown' | 'airConditioner' | 'heatPump'

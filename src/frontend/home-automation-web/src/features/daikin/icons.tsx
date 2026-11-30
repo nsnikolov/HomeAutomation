@@ -44,7 +44,8 @@ export function ModeIcon({ mode, size = 18 }: { mode: string | null | undefined;
 
 export function FanIcon({ choice, size = 18 }: { choice: FanChoice | null; size?: number }): ReactNode {
   if (choice?.kind === 'quiet') return <Moon size={size} aria-hidden />
-  if (choice?.kind === 'auto') return <span className="daikin-fan-auto" aria-hidden><Fan size={size} /><b>A</b></span>
+  // The “A” is CSS generated content, so it never enters the control's text or accessible name.
+  if (choice?.kind === 'auto') return <span className="daikin-fan-auto" aria-hidden><Fan size={size} /></span>
   if (choice?.kind === 'fixed' && choice.level !== undefined && choice.levels)
     return <span className="daikin-fan-fixed" aria-hidden><Fan size={size} /><FanLevelGlyph size={size} level={choice.level} levels={choice.levels} /></span>
   return <Fan size={size} aria-hidden />

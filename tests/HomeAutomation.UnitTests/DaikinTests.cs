@@ -374,6 +374,170 @@ public sealed class DaikinTests
         Assert.False(DaikinService.MatchesCommand(readback with { Connectivity = Connectivity.Unknown }, audit));
     }
 
+    // A unit whose fanSpeed differs per operating mode: heating offers auto, quiet and fixed; cooling the given values.
+    private static string FanFixture(string mode, string current, int stored = 2, string coolingValues = "\"auto\",\"fixed\"") => """
+        [{"_id":"fixture","type":"dx4","deviceModel":"dx4","lastUpdateReceived":"2026-11-21T11:55:00Z",
+          "isCloudConnectionUp":{"value":true},"managementPoints":[
+          {"embeddedId":"zone","managementPointType":"climateControl","name":{"value":"Bedroom"},
+           "onOffMode":{"settable":true,"values":["on","off"],"value":"on"},
+           "operationMode":{"settable":true,"values":["heating","cooling"],"value":"__MODE__"},
+           "sensoryData":{"value":{"roomTemperature":{"value":18}}},
+           "fanControl":{"value":{"operationModes":{
+             "heating":{"fanSpeed":{"currentMode":{"settable":true,"values":["auto","quiet","fixed"],"value":"__CURRENT__"},
+               "modes":{"fixed":{"settable":true,"minValue":1,"maxValue":5,"stepValue":1,"value":__STORED__}}}},
+             "cooling":{"fanSpeed":{"currentMode":{"settable":true,"values":[__COOLING__],"value":"__CURRENT__"},
+               "modes":{"fixed":{"settable":true,"minValue":1,"maxValue":3,"stepValue":1,"value":__STORED__}}}}}}}
+          },{"embeddedId":"indoor","managementPointType":"indoorUnit"}]}]
+        """.Replace("__MODE__", mode).Replace("__CURRENT__", current).Replace("__STORED__", stored.ToString(System.Globalization.CultureInfo.InvariantCulture)).Replace("__COOLING__", coolingValues);
+
+    private static DaikinDevice FanDevice(string mode, string current, int stored = 2, string coolingValues = "\"auto\",\"fixed\"")
+    {
+        using var json = JsonDocument.Parse(FanFixture(mode, current, stored, coolingValues));
+        return Assert.Single(DaikinMapping.Discover(json.RootElement, Now));
+    }
+
+    private sealed record SentPatch(string Characteristic, string Path, string Value);
+
+    // Plans and dispatches one request through the real DaikinClient over a mocked ONECTA transport.
+    private static async Task<(IReadOnlyList<DaikinService.DaikinStepResult> Results, List<SentPatch> Sent, List<string> Audit)> Dispatch(
+        DaikinDevice device, DaikinCommand command, Func<int, HttpStatusCode>? status = null)
+    {
+        var sent = new List<SentPatch>();
+        var audit = new List<string>();
+        using var client = Client(async (request, ct) =>
+        {
+            Assert.Equal(HttpMethod.Patch, request.Method);
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+            sent.Add(new(request.RequestUri!.AbsolutePath.Split('/')[^1], body.RootElement.GetProperty("path").GetString()!,
+                body.RootElement.GetProperty("value").ToString()));
+            return Response(status?.Invoke(sent.Count) ?? HttpStatusCode.NoContent, "");
+        }, writes: true);
+        var steps = DaikinService.PlanManualChange(device, command);
+        var results = await DaikinService.DispatchAsync(steps,
+            step => { audit.Add($"start {step.Command.Operation}={step.Command.Value}"); return Task.FromResult($"audit-{audit.Count}"); },
+            change => client.PatchAsync("token", device, change, default),
+            (id, result) => { audit.Add($"{id} {result}"); return Task.CompletedTask; },
+            _ => Task.CompletedTask);
+        return (results, sent, audit);
+    }
+
+    [Fact]
+    public void FanModesAndTheStoredFixedSpeedAreReadForTheActiveOperatingMode()
+    {
+        var quiet = FanDevice("heating", "quiet");
+        Assert.Equal("quiet", quiet.FanMode);
+        Assert.Null(quiet.Fan);
+        Assert.Equal(2, quiet.FixedFan);
+        Assert.Equal(["auto", "quiet", "fixed"], quiet.Controls.FanModes!);
+        Assert.Equal(new DaikinRange(1, 5, 1), quiet.Controls.Fan);
+
+        var cooling = FanDevice("cooling", "auto");
+        Assert.Equal(["auto", "fixed"], cooling.Controls.FanModes!);
+        Assert.Equal(new DaikinRange(1, 3, 1), cooling.Controls.Fan);
+
+        var noFixed = FanDevice("cooling", "auto", coolingValues: "\"auto\",\"quiet\"");
+        Assert.Null(noFixed.Controls.Fan);
+        Assert.Null(DaikinMapping.Validate(noFixed, new("fan", "2")));
+
+        // A snapshot stored before fan modes existed still reads and keeps fixed-speed control in fixed mode.
+        var legacy = JsonSerializer.Deserialize<DaikinDevice>(JsonSerializer.Serialize(FanDevice("heating", "fixed"))
+            .Replace(",\"FanModes\":[\"auto\",\"quiet\",\"fixed\"]", ""))!;
+        Assert.Null(legacy.Controls.FanModes);
+        Assert.NotNull(DaikinMapping.Validate(legacy, new("fan", "3")));
+        Assert.Null(DaikinMapping.Validate(legacy, new("fanMode", "auto")));
+    }
+
+    [Fact]
+    public async Task QuietToFixedSwitchesTheFanModeFirstThenWritesTheSpeedAndEachStepIsAudited()
+    {
+        var device = FanDevice("heating", "quiet") with { Connectivity = Connectivity.Online };
+        var (results, sent, audit) = await Dispatch(device, new("fan", "3", "heating"));
+        Assert.Equal([
+            new SentPatch("fanControl", "/operationModes/heating/fanSpeed/currentMode", "fixed"),
+            new SentPatch("fanControl", "/operationModes/heating/fanSpeed/modes/fixed", "3")], sent);
+        Assert.Equal(["start fanMode=fixed", "audit-1 awaitingConfirmation", "start fan=3", "audit-3 awaitingConfirmation"], audit);
+        Assert.Equal(["fanMode", "fan"], results.Select(result => result.Step.Command.Operation));
+
+        var outcome = (DaikinService.DaikinStepResult result) => new DaikinOutcome(result.Audit, result.Step.Command.Operation,
+            result.Step.Command.Value, result.Status, Now.AddMinutes(-10), "heating");
+        var readback = FanDevice("heating", "fixed", stored: 3) with { Connectivity = Connectivity.Online };
+        Assert.All(results, result => Assert.True(DaikinService.MatchesCommand(readback, outcome(result))));
+        Assert.All(results, result => Assert.False(DaikinService.MatchesCommand(device, outcome(result))));
+    }
+
+    [Fact]
+    public async Task QuietToTheStoredFixedSpeedOnlySwitchesTheFanMode()
+    {
+        var (results, sent, _) = await Dispatch(FanDevice("heating", "quiet", stored: 3), new("fan", "3", "heating"));
+        Assert.Equal([new SentPatch("fanControl", "/operationModes/heating/fanSpeed/currentMode", "fixed")], sent);
+        Assert.Equal("fanMode", Assert.Single(results).Step.Command.Operation);
+    }
+
+    [Theory]
+    [InlineData("fixed", 3, "auto")]
+    [InlineData("auto", 2, "quiet")]
+    [InlineData("quiet", 2, "auto")]
+    public async Task FanModeChangesWriteOnlyTheCurrentMode(string current, int stored, string requested)
+    {
+        var device = FanDevice("heating", current, stored);
+        var (results, sent, _) = await Dispatch(device, new("fanMode", requested, "heating"));
+        Assert.Equal([new SentPatch("fanControl", "/operationModes/heating/fanSpeed/currentMode", requested)], sent);
+        Assert.Equal(DaikinCommandStatus.Awaiting, Assert.Single(results).Status);
+        var readback = FanDevice("heating", requested, stored) with { Connectivity = Connectivity.Online };
+        var audit = new DaikinOutcome("cmd", "fanMode", requested, DaikinCommandStatus.Awaiting, Now.AddMinutes(-10), "heating");
+        Assert.True(DaikinService.MatchesCommand(readback, audit));
+        Assert.False(DaikinService.MatchesCommand(readback, audit with { ModeContext = "cooling" }));
+        Assert.True(DaikinService.ResolveManualChange(readback, new("fanMode", requested, "heating")).AlreadyApplied);
+    }
+
+    [Fact]
+    public async Task ASecondStepRejectionIsReportedAndTheFirstStepStillAwaitsReadback()
+    {
+        var (results, sent, audit) = await Dispatch(FanDevice("heating", "quiet"), new("fan", "3", "heating"),
+            call => call == 2 ? HttpStatusCode.BadRequest : HttpStatusCode.NoContent);
+        Assert.Equal(2, sent.Count);
+        Assert.Equal([DaikinCommandStatus.Awaiting, "failed"], results.Select(result => result.Status));
+        Assert.Equal("audit-3 failed", audit[^1]);
+    }
+
+    [Fact]
+    public async Task AnAmbiguousFirstStepIsUncertainAndTheSpeedIsNeverSent()
+    {
+        var (results, sent, _) = await Dispatch(FanDevice("heating", "quiet"), new("fan", "3", "heating"),
+            _ => HttpStatusCode.GatewayTimeout);
+        Assert.Single(sent);
+        Assert.Equal(DaikinCommandStatus.Uncertain, Assert.Single(results).Status);
+    }
+
+    [Theory]
+    [InlineData("fanMode", "turbo", "heating", "unsupportedCommand")]
+    [InlineData("fanMode", "Quiet", "heating", "unsupportedCommand")]
+    [InlineData("fan", "6", "heating", "unsupportedCommand")]
+    [InlineData("fan", "2.5", "heating", "unsupportedCommand")]
+    [InlineData("fanMode", "auto", "cooling", "modeChanged")]
+    [InlineData("fanMode", "auto", null, "modeChanged")]
+    public async Task InvalidFanRequestsAreRefusedBeforeAnythingIsSent(string operation, string value, string? mode, string expected)
+    {
+        var device = FanDevice("heating", "quiet");
+        var error = await Assert.ThrowsAsync<DaikinFailure>(() => Dispatch(device, new(operation, value, mode)));
+        Assert.Equal(expected, error.Status);
+        // Cooling on this unit does not offer quiet, so it is refused there as well.
+        Assert.Equal("unsupportedCommand", Assert.Throws<DaikinFailure>(() =>
+            DaikinService.PlanManualChange(FanDevice("cooling", "auto"), new("fanMode", "quiet", "cooling"))).Status);
+    }
+
+    [Fact]
+    public void FanSpeedAndFanModeWaitForEachOthersReadbackAndForAModeChange()
+    {
+        DaikinOutcome Awaiting(string operation) => new("open", operation, "x", DaikinCommandStatus.Awaiting, Now);
+        Assert.True(DaikinCommandStatus.Blocks(Awaiting("fanMode"), "fan"));
+        Assert.True(DaikinCommandStatus.Blocks(Awaiting("fan"), "fanMode"));
+        Assert.True(DaikinCommandStatus.Blocks(Awaiting("mode"), "fanMode"));
+        Assert.True(DaikinCommandStatus.Blocks(Awaiting("fanMode"), "mode"));
+        Assert.False(DaikinCommandStatus.Blocks(Awaiting("fanMode"), "power"));
+        Assert.False(DaikinCommandStatus.Blocks(Awaiting("fanMode"), "temperature"));
+    }
+
     private static DaikinOptions Options() => new()
     {
         ClientId = "fixture-client", ClientSecret = "fixture-marker",

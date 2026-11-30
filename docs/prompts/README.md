@@ -73,3 +73,4 @@ This index lists substantial Codex development prompts in sequence. Each linked 
 69. 2026-11-27 · [Нов изглед „Поток“ (Power flow) за страницата Live Growatt](0069-growatt-power-flow-view.md)
 70. 2026-11-29 · [Икони на стойностите в таблото (Dashboard)](0070-dashboard-tile-icons.md)
 71. 2026-11-29 · [Нов, по-компактен дизайн на страницата Daikin ONECTA](0071-compact-daikin-page.md)
+72. 2026-11-29 · [Смяна на режима на вентилатора за климатиците Daikin и премахване на UTC часа от tooltip-а на таблото](0072-daikin-fan-mode-and-dashboard-tooltip-time.md)

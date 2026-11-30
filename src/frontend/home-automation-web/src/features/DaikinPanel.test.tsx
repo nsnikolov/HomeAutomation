@@ -188,14 +188,64 @@ describe('mode and fan menus', () => {
     await waitFor(() => expect(command).toHaveBeenCalledExactlyOnceWith(1, 'fixture', 'fan', '4', 'heating'))
   })
 
-  it('shows Quiet as a label without a menu, because no command can change the fan mode', () => {
-    view({ ...device, name: 'Bedroom', fanMode: 'quiet', fan: null })
-    expect(screen.queryByRole('button', { name: /Вентилатор/ })).not.toBeInTheDocument()
-    const label = screen.getByText('Тихо').closest('.daikin-static')!
-    expect(label).toHaveTextContent('Вентилатор: Тихо')
-    expect(label).toHaveAttribute('title', expect.stringContaining('Авто и Тихо се сменят от приложението ONECTA'))
+  const quiet: DaikinDevice = { ...device, name: 'Bedroom', fanMode: 'quiet', fan: null,
+    controls: { ...device.controls, fan: { min: 1, max: 5, step: 1 }, fanModes: ['auto', 'quiet', 'fixed'] } }
+
+  it('lists Авто, Тихо and every fixed speed in one menu and sends only on an explicit different choice', async () => {
+    command.mockResolvedValue(outcome({ id: 'fm', operation: 'fanMode', value: 'auto' }))
+    view(quiet)
+    fireEvent.click(screen.getByRole('button', { name: 'Вентилатор: Тихо' }))
+    const items = within(screen.getByRole('menu', { name: 'Вентилатор' })).getAllByRole('menuitemradio')
+    expect(items.map(item => item.textContent)).toEqual(['Авто', 'Тихо', 'Фиксирана 1', 'Фиксирана 2', 'Фиксирана 3', 'Фиксирана 4', 'Фиксирана 5'])
+    expect(items[1]).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('menuitemradio', { name: 'Тихо' })).toHaveFocus()
+    fireEvent.click(items[1])
+    expect(command).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Вентилатор: Тихо' }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Авто' }))
+    await waitFor(() => expect(command).toHaveBeenCalledExactlyOnceWith(1, 'fixture', 'fanMode', 'auto', 'heating'))
+    expect(screen.queryByText(/само фиксирана скорост/)).not.toBeInTheDocument()
+  })
+
+  it('sends a fixed speed chosen from Тихо as one request for the server to sequence', async () => {
+    command.mockResolvedValue(outcome({ id: 'f3', operation: 'fan', value: '3' }))
+    view(quiet)
+    fireEvent.click(screen.getByRole('button', { name: 'Вентилатор: Тихо' }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Фиксирана 3' }))
+    await waitFor(() => expect(command).toHaveBeenCalledExactlyOnceWith(1, 'fixture', 'fan', '3', 'heating'))
+  })
+
+  it('offers only the fan settings the unit advertises', () => {
+    view({ ...quiet, fanMode: 'auto', controls: { ...quiet.controls, fanModes: ['auto', 'fixed'] } })
+    fireEvent.click(screen.getByRole('button', { name: 'Вентилатор: Авто' }))
+    expect(within(screen.getByRole('menu')).getAllByRole('menuitemradio').map(item => item.textContent))
+      .toEqual(['Авто', 'Фиксирана 1', 'Фиксирана 2', 'Фиксирана 3', 'Фиксирана 4', 'Фиксирана 5'])
+    expect(fanChoices({ fanMode: 'quiet', controls: { ...device.controls, fanModes: ['auto', 'quiet'] } }).map(item => item.value))
+      .toEqual(['auto', 'quiet'])
     expect(fanCurrent({ fanMode: 'auto', fan: null, controls: device.controls })).toMatchObject({ label: 'Авто', kind: 'auto' })
-    expect(fanChoices(null)).toEqual([])
+  })
+
+  it('keeps a plain label only when the fan cannot be changed', () => {
+    const { unmount } = view(quiet, false)
+    expect(screen.queryByRole('button', { name: /Вентилатор/ })).not.toBeInTheDocument()
+    expect(screen.getByText('Тихо').closest('.daikin-static')).toHaveAttribute('title', expect.stringContaining('ръчният запис е изключен'))
+    unmount()
+    // An older API response without fan modes cannot switch a Quiet unit.
+    view({ ...quiet, controls: { ...quiet.controls, fanModes: undefined } })
+    expect(screen.getByText('Тихо').closest('.daikin-static')).toHaveAttribute('title', 'Устройството не позволява смяна на вентилатора в текущия режим.')
+  })
+
+  it('explains a speed that failed after the switch to fixed and keeps the fan locked while the switch is read back', () => {
+    const switched = outcome({ id: 'm1', operation: 'fanMode', value: 'fixed', updatedAt: '2026-11-21T12:00:01Z' })
+    const failed = outcome({ id: 'f1', operation: 'fan', value: '3', status: 'failed', updatedAt: '2026-11-21T12:00:02Z' })
+    view({ ...quiet, command: failed, openCommands: [switched] })
+    const alert = screen.getByRole('alert')
+    expect(alert).toHaveTextContent('Вентилаторът мина на фиксиран режим, но скорост 3 не е зададена.')
+    expect(within(alert).getByRole('button', { name: 'Опитай пак' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Вентилатор: Тихо' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Вентилатор: Тихо' })).toHaveAttribute('aria-busy', 'true')
+    expect(power()).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Режим: Отопление' })).toBeDisabled()
   })
 
   it('blocks every write while an earlier command is uncertain', () => {

@@ -26,8 +26,10 @@ internal static class DaikinCommandStatus
 
     public static bool Blocks(DaikinOutcome open, string operation) => open.Status != Awaiting ||
         operation == open.Operation ||
-        operation == "mode" && open.Operation is "temperature" or "fan" ||
-        open.Operation == "mode" && operation is "temperature" or "fan";
+        // Fan speed and fan mode write the same fanSpeed object, so each waits for the other's readback.
+        operation is "fan" or "fanMode" && open.Operation is "fan" or "fanMode" ||
+        operation == "mode" && open.Operation is "temperature" or "fan" or "fanMode" ||
+        open.Operation == "mode" && operation is "temperature" or "fan" or "fanMode";
 }
 
 internal sealed class DaikinStore(Database database, TimeProvider clock, DaikinOptions options)

@@ -21,8 +21,10 @@ export const modeLabels: Record<string, string> = {
 export const modeLabel = (value: string | null | undefined) => value ? modeLabels[value] ?? humanize(value) : 'Неизвестен'
 
 export const operationLabels: Record<string, string> = {
-  power: 'Захранване', mode: 'Режим', temperature: 'Целева температура', fan: 'Вентилатор',
+  power: 'Захранване', mode: 'Режим', temperature: 'Целева температура', fan: 'Скорост на вентилатора',
+  fanMode: 'Режим на вентилатора',
 }
+const fanModeLabels: Record<string, string> = { auto: 'Авто', quiet: 'Тихо', fixed: 'Фиксиран' }
 export const outcomeLabels: Record<string, string> = {
   dispatched: 'Изпратена', awaitingConfirmation: 'Чака потвърждение', confirmed: 'Потвърдена', pending: 'Изчаква',
   failed: 'Неуспешна', uncertain: 'Неясен резултат, чака отчитане от устройството', verified: 'Проверена',
@@ -58,6 +60,7 @@ export function formatValue(operation: string, value: string, decimals = 1) {
   if (operation === 'mode') return modeLabel(value)
   if (operation === 'temperature') return formatTemperature(Number(value), decimals)
   if (operation === 'fan') return `скорост ${value}`
+  if (operation === 'fanMode') return fanModeLabels[value] ?? humanize(value)
   return value
 }
 
@@ -69,8 +72,8 @@ export function rangeAllows(range: DaikinRange, value: number | null): value is 
 
 export type FanChoice = { value: string; label: string; kind: 'auto' | 'quiet' | 'fixed' | 'other'; level?: number; levels?: number }
 
-/** Fixed speeds the device advertises. Auto and Quiet have no command in this application, so they are never offered. */
-export function fanChoices(range: DaikinRange | null): FanChoice[] {
+/** The advertised fixed speeds, in order. */
+export function fixedSpeeds(range: DaikinRange | null): FanChoice[] {
   if (!range || range.step <= 0 || range.max < range.min) return []
   const count = Math.floor((range.max - range.min) / range.step + 1e-7) + 1
   if (count > 20) return []
@@ -80,6 +83,23 @@ export function fanChoices(range: DaikinRange | null): FanChoice[] {
   })
 }
 
+/**
+ * Every fan setting the unit advertises for its current operating mode, in one list: Авто and Тихо from
+ * fanSpeed.currentMode values, then the fixed speeds when fixed is selectable (or already active). Older API
+ * responses without `fanModes` offer only the fixed speeds of a unit that is already in fixed mode.
+ */
+export function fanChoices(device: Pick<DaikinDevice, 'fanMode' | 'controls'>): FanChoice[] {
+  const modes = device.controls.fanModes ?? []
+  return [
+    ...(modes.includes('auto') ? [{ value: 'auto', label: 'Авто', kind: 'auto' as const }] : []),
+    ...(modes.includes('quiet') ? [{ value: 'quiet', label: 'Тихо', kind: 'quiet' as const }] : []),
+    ...(modes.includes('fixed') || device.fanMode === 'fixed' ? fixedSpeeds(device.controls.fan) : []),
+  ]
+}
+
+/** The operation a fan choice sends: a mode for Авто/Тихо, a fixed speed otherwise (the server switches to fixed first). */
+export const fanOperation = (value: string) => value === 'auto' || value === 'quiet' ? 'fanMode' : 'fan'
+
 /** What the fan reports now. A fixed speed is placed on the advertised scale when there is one. */
 export function fanCurrent(device: Pick<DaikinDevice, 'fanMode' | 'fan' | 'controls'>): FanChoice | null {
   const mode = device.fanMode
@@ -88,7 +108,7 @@ export function fanCurrent(device: Pick<DaikinDevice, 'fanMode' | 'fan' | 'contr
   if (mode === 'quiet') return { value: 'quiet', label: 'Тихо', kind: 'quiet' }
   if (mode === 'fixed') {
     if (device.fan === null) return { value: 'fixed', label: 'Фиксирана', kind: 'fixed' }
-    const choice = fanChoices(device.controls.fan).find(item => Number(item.value) === device.fan)
+    const choice = fixedSpeeds(device.controls.fan).find(item => Number(item.value) === device.fan)
     return choice ?? { value: String(device.fan), label: `Фиксирана ${device.fan}`, kind: 'fixed', level: device.fan, levels: 5 }
   }
   return { value: mode, label: humanize(mode), kind: 'other' }

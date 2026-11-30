@@ -9,7 +9,12 @@ public sealed record DaikinRange(decimal Min, decimal Max, decimal Step)
     public bool Allows(decimal value) => Step > 0 && value >= Min && value <= Max && (value - Min) % Step == 0;
 }
 
-public sealed record DaikinControls(string[] Power, string[] Modes, DaikinRange? Temperature, DaikinRange? Fan);
+/// <summary>
+/// Writable controls. <paramref name="Fan"/> is the fixed-speed range, present when the unit is in fixed mode or can switch to it.
+/// <paramref name="FanModes"/> lists the advertised writable fanSpeed.currentMode values (auto, quiet, fixed); older snapshots omit it.
+/// </summary>
+public sealed record DaikinControls(string[] Power, string[] Modes, DaikinRange? Temperature, DaikinRange? Fan,
+    string[]? FanModes = null);
 public enum DaikinEquipment { Unknown, AirConditioner, HeatPump }
 public sealed record DaikinWater(decimal? Leaving, decimal? Target, DaikinRange? TargetRange,
     string? ControlMode, string? SetpointMode, bool? Warning, bool? Emergency,
@@ -20,8 +25,9 @@ internal sealed record DaikinDevice(string Gateway, string Point, string Name, s
     decimal? Target, decimal? Humidity, decimal? Fan, string? FanMode, DaikinControls Controls, string? Fault,
     DaikinEquipment Equipment = DaikinEquipment.Unknown, DaikinWater? Water = null, bool? Available = null,
     DateTimeOffset? GatewayTimestamp = null, DateTimeOffset? ProviderReceivedAt = null, bool InvalidSourceTime = false,
-    bool CachedResponse = false)
+    bool CachedResponse = false, decimal? FixedFan = null)
 {
+    // Fan stays the active fixed speed (null outside fixed mode); FixedFan is the stored fixed speed in any fan mode.
     public string ExternalId => Gateway + ":" + Point;
 }
 
@@ -74,7 +80,9 @@ internal static class DaikinMapping
                 var setpoint = modes.Node(mode).Node("setpoints").Node("roomTemperature");
                 var fan = point.Node("fanControl").Value().Node("operationModes").Node(mode).Node("fanSpeed");
                 var fanMode = fan.Node("currentMode").Value().Text();
+                var fanModes = Values(fan.Node("currentMode"), "auto", "quiet", "fixed");
                 var speed = fan.Node("modes").Node("fixed");
+                var storedSpeed = speed.Value().Number() is >= 0 and var stored ? stored : (decimal?)null;
                 var sensors = point.Node("sensoryData").Value();
                 var leaving = sensors.Node("leavingWaterTemperature");
                 var heatingWater = modes.Node("heating").Node("setpoints").Node("leavingWaterTemperature");
@@ -98,13 +106,14 @@ internal static class DaikinMapping
                     reachability, source ?? received, source, Label(power, 32), Label(mode, 32),
                     sensors.Node("roomTemperature").Value().Number(), sensors.Node("outdoorTemperature").Value().Number(),
                     setpoint.Value().Number(), Percent(sensors.Node("roomHumidity").Value().Number()),
-                    fanMode == "fixed" && speed.Value().Number() is >= 0 and var fanStep ? fanStep : null, Label(fanMode, 32),
+                    fanMode == "fixed" ? storedSpeed : null, Label(fanMode, 32),
                     equipment == DaikinEquipment.AirConditioner
                         ? new DaikinControls(Values(point.Node("onOffMode"), "on", "off"), Values(point.Node("operationMode"), "heating", "cooling"),
                             RoomTargetRange(temperature, setpoint, mode, dx23),
-                            fanMode == "fixed" ? Range(speed) : null)
+                            fanMode == "fixed" || fanModes.Contains("fixed") ? Range(speed) : null, fanModes)
                         : ReadOnlyControls, fault, equipment, water, Available: true, GatewayTimestamp: gatewayTimestamp,
-                    ProviderReceivedAt: received, InvalidSourceTime: invalidSource, CachedResponse: cachedResponse);
+                    ProviderReceivedAt: received, InvalidSourceTime: invalidSource, CachedResponse: cachedResponse,
+                    FixedFan: storedSpeed);
                 if (!devices.TryAdd(device.ExternalId, device)) throw new DaikinFailure("duplicateIdentity");
             }
         }
@@ -122,12 +131,21 @@ internal static class DaikinMapping
                 new("operationMode", null, command.Value, device.Mode == command.Value),
             "temperature" when Numeric(command.Value, device.Controls.Temperature) is { } temperature =>
                 new("temperatureControl", $"/operationModes/{device.Mode}/setpoints/roomTemperature", temperature, device.Target == temperature),
-            "fan" when Numeric(command.Value, device.Controls.Fan) is { } speed &&
-                device.Mode is "heating" or "cooling" or "auto" or "fanOnly" or "dry" =>
+            // A speed outside fixed mode is valid only when the unit can switch to fixed; the service plans that switch first.
+            "fan" when Numeric(command.Value, device.Controls.Fan) is { } speed && FanWritableMode(device) &&
+                (device.FanMode == "fixed" || CanSelectFanMode(device, "fixed")) =>
                 new("fanControl", $"/operationModes/{device.Mode}/fanSpeed/modes/fixed", speed, device.Fan == speed),
+            "fanMode" when FanWritableMode(device) && CanSelectFanMode(device, command.Value) =>
+                new("fanControl", $"/operationModes/{device.Mode}/fanSpeed/currentMode", command.Value, device.FanMode == command.Value),
             _ => null
         };
     }
+
+    private static bool FanWritableMode(DaikinDevice device) =>
+        device.Mode is "heating" or "cooling" or "auto" or "fanOnly" or "dry";
+
+    private static bool CanSelectFanMode(DaikinDevice device, string value) =>
+        value is "auto" or "quiet" or "fixed" && (device.Controls.FanModes ?? []).Contains(value);
 
     private static bool IsCelsius(JsonElement characteristic) => characteristic.Node("unit").Text() is "C" or "°C";
 

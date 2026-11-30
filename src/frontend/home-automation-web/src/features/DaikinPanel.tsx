@@ -15,7 +15,7 @@ import { TileIcon } from './TileIcon'
 import { ChoiceMenu } from './daikin/ChoiceMenu'
 import { FanIcon, HeatPumpGlyph, ModeIcon, Spinner } from './daikin/icons'
 import {
-  commandErrors, daikinSummary, daikinViewKey, decimalsOf, fanChoices, fanCurrent, formatTemperature, formatValue,
+  commandErrors, daikinSummary, daikinViewKey, decimalsOf, fanChoices, fanCurrent, fanOperation, formatTemperature, formatValue,
   genericCommandError, latestByOperation, modeLabel, operationLabels, outcomeLabels, rangeAllows, statusLabels, statusTone,
   successStatuses, summaryText, waitingStatuses, type DaikinView,
 } from './daikin/model'
@@ -256,16 +256,20 @@ function AirConditionerCard({ device, property, writes, detailed }: {
   if (effective) visible.set(effective.id, effective)
   const unresolved = ['dispatched', 'pending', 'uncertain']
   const deviceBlocked = [...visible.values()].some(open => unresolved.includes(open.status))
+  // Mirrors DaikinCommandStatus.Blocks on the server: fan speed and fan mode share the fanSpeed object.
+  const fanFamily = (operation: string) => operation === 'fan' || operation === 'fanMode'
+  const modeScoped = (operation: string) => operation === 'temperature' || fanFamily(operation)
   function blocked(operation: string) {
     return !writes || !supportedAc || command.isPending || deviceBlocked || [...visible.values()].some(open =>
       open.status === 'awaitingConfirmation' && (open.operation === operation ||
-        (operation === 'mode' && ['temperature', 'fan'].includes(open.operation)) ||
-        (open.operation === 'mode' && ['temperature', 'fan'].includes(operation))))
+        (fanFamily(operation) && fanFamily(open.operation)) ||
+        (operation === 'mode' && modeScoped(open.operation)) ||
+        (open.operation === 'mode' && modeScoped(operation))))
   }
   function submit(operation: string, value: string) {
     if (blocked(operation) || submitting.current) return
     submitting.current = true
-    const expectedMode = operation === 'temperature' || operation === 'fan' ? device.mode : undefined
+    const expectedMode = modeScoped(operation) ? device.mode : undefined
     command.mutate({ operation, value, expectedMode })
   }
 
@@ -277,37 +281,51 @@ function AirConditionerCard({ device, property, writes, detailed }: {
   const decimals = range ? decimalsOf(range.step) : 1
   const errorKey = command.isError ? `request:${command.submittedAt}` : ''
 
-  function busy(operation: string) {
-    const outcome = latest.get(operation)
-    return command.isPending && command.variables?.operation === operation || !!outcome && waitingStatuses.includes(outcome.status)
+  /** A control may be driven by several operations (the fan menu sends `fan` or `fanMode`); it reflects the newest one. */
+  function newest(operations: string[]) {
+    return operations.map(operation => latest.get(operation)).filter((outcome): outcome is DaikinOutcome => !!outcome)
+      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0]
   }
-  function feedback(operation: string): Feedback | null {
-    const outcome = latest.get(operation)
-    if (command.isPending && command.variables?.operation === operation) return null
-    if (outcome?.status === 'uncertain') return { kind: 'uncertain',
-      text: `Неясен резултат: ${formatValue(operation, outcome.value, decimals)}. Командите са спрени до отчитане от устройството.` }
+  function busy(...operations: string[]) {
+    return operations.some(operation => command.isPending && command.variables?.operation === operation ||
+      waitingStatuses.includes(latest.get(operation)?.status ?? ''))
+  }
+  function feedback(...operations: string[]): Feedback | null {
     const request = command.variables
-    if (command.isError && request?.operation === operation && dismissed !== errorKey) {
+    if (command.isPending && request && operations.includes(request.operation)) return null
+    const uncertain = operations.map(operation => latest.get(operation)).find(outcome => outcome?.status === 'uncertain')
+    if (uncertain) return { kind: 'uncertain', text: `Неясен резултат: ${formatValue(uncertain.operation, uncertain.value, decimals)}. ` +
+      'Командите са спрени до отчитане от устройството.' }
+    if (command.isError && request && operations.includes(request.operation) && dismissed !== errorKey) {
       const code = command.error instanceof ApiError ? command.error.code : undefined
-      return { kind: 'error', key: errorKey, retryDisabled: blocked(operation),
+      return { kind: 'error', key: errorKey, retryDisabled: blocked(request.operation),
         text: code && Object.hasOwn(commandErrors, code) ? commandErrors[code] : genericCommandError,
-        detail: [operationLabels[operation], formatValue(operation, request.value, decimals), code,
+        detail: [operationLabels[request.operation], formatValue(request.operation, request.value, decimals), code,
           command.error instanceof Error ? command.error.message : null].filter(Boolean).join(' · '),
-        retry: () => submit(operation, request.value) }
+        retry: () => submit(request.operation, request.value) }
     }
+    const outcome = newest(operations)
     if (outcome && waitingStatuses.includes(outcome.status)) return { kind: 'waiting',
-      text: `Чака потвърждение: ${formatValue(operation, outcome.value, decimals)}` }
-    if (outcome?.status === 'failed' && dismissed !== outcome.id) return { kind: 'error', key: outcome.id, retryDisabled: blocked(operation),
-      text: 'ONECTA отказа командата.', retry: () => submit(operation, outcome.value),
-      detail: `${operationLabels[operation]} · ${formatValue(operation, outcome.value, decimals)} · ${outcomeLabels.failed}` }
-    return flashes.has(operation) ? { kind: 'success' } : null
+      text: `Чака потвърждение: ${formatValue(outcome.operation, outcome.value, decimals)}` }
+    if (outcome?.status === 'failed' && dismissed !== outcome.id) {
+      // A fixed speed requested from Авто/Тихо is two audited steps; the speed failing after the switch leaves the old speed.
+      const switched = latest.get('fanMode')
+      const partial = outcome.operation === 'fan' && switched?.value === 'fixed' &&
+        [...waitingStatuses, ...successStatuses].includes(switched.status)
+      return { kind: 'error', key: outcome.id, retryDisabled: blocked(outcome.operation),
+        text: partial ? `Вентилаторът мина на фиксиран режим, но скорост ${outcome.value} не е зададена.` : 'ONECTA отказа командата.',
+        retry: () => submit(outcome.operation, outcome.value),
+        detail: `${operationLabels[outcome.operation] ?? outcome.operation} · ${formatValue(outcome.operation, outcome.value, decimals)} · ${outcomeLabels.failed}` }
+    }
+    return operations.some(operation => flashes.has(operation)) ? { kind: 'success' } : null
   }
   const anyUncertain = outcomes.some(outcome => outcome.status === 'uncertain')
   const known = device.power === 'on' || device.power === 'off'
   const on = device.power === 'on'
   const next = on ? 'off' : 'on'
   const fanNow = fanCurrent(device)
-  const fanOptions = fanChoices(device.controls.fan)
+  const fanOptions = fanChoices(device)
+  const fanMenu = fanOptions.length > 0 && supportedAc && writes
   const modeChoices = device.controls.modes.map(value => ({ value, label: modeLabel(value), icon: <ModeIcon mode={value} /> }))
 
   return <Card className="device-card daikin-card" data-power={device.power === 'off' ? 'off' : undefined}>
@@ -347,15 +365,14 @@ function AirConditionerCard({ device, property, writes, detailed }: {
         <ControlFeedback feedback={feedback('mode')} dismiss={setDismissed} />
       </div>
       {(fanNow || fanOptions.length > 0) && <div className="daikin-control">
-        {fanOptions.length && supportedAc
+        {fanMenu
           ? <ChoiceMenu label="Вентилатор" current={{ label: fanNow?.label ?? 'Неизвестно', icon: <FanIcon choice={fanNow} /> }}
-            selected={device.fanMode === 'fixed' && device.fan !== null ? String(device.fan) : null}
+            selected={device.fanMode === 'fixed' ? device.fan === null ? null : String(device.fan) : device.fanMode}
             choices={fanOptions.map(choice => ({ value: choice.value, label: choice.label, icon: <FanIcon choice={choice} /> }))}
-            disabled={blocked('fan')} busy={busy('fan')} onSelect={value => submit('fan', value)} />
-          : <StaticValue label="Вентилатор" text={fanNow!.label} icon={<FanIcon choice={fanNow} />}
-            title={fanNow!.kind === 'fixed' ? 'Скоростта на вентилатора не може да се променя оттук.'
-              : 'Приложението може да задава само фиксирана скорост, и то когато вентилаторът вече е на фиксиран режим. Авто и Тихо се сменят от приложението ONECTA.'} />}
-        <ControlFeedback feedback={feedback('fan')} dismiss={setDismissed} />
+            disabled={blocked('fan')} busy={busy('fan', 'fanMode')} onSelect={value => submit(fanOperation(value), value)} />
+          : <StaticValue label="Вентилатор" text={fanNow?.label ?? 'Неизвестно'} icon={<FanIcon choice={fanNow} />}
+            title={supportedAc && !writes ? lockReason : 'Устройството не позволява смяна на вентилатора в текущия режим.'} />}
+        <ControlFeedback feedback={feedback('fan', 'fanMode')} dismiss={setDismissed} />
       </div>}
     </div>
     {deviceBlocked && !anyUncertain && <p className="daikin-feedback" data-kind="uncertain" role="status">

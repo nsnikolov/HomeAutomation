@@ -1,8 +1,8 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { Rows2, Rows3 } from 'lucide-react'
 import { Link } from 'react-router'
 import type { DashboardGroup, DashboardReading, DashboardSource, DashboardValue, DashboardWidget, Property } from '../shared/types'
-import { displayNumber } from '../shared/utils'
+import { displayNumber, formatMoment } from '../shared/utils'
 import { metricLabels } from './Devices'
 import { defaultWidgetView, type WidgetView } from './dashboardWidgetViews'
 import { getTileIcon } from './dashboardTileIcons'
@@ -166,8 +166,6 @@ export function MonitoringWidget({ widget, sources, property, now, preview = fal
   const nextMode = mode === 'compact' ? 'detailed' : 'compact'
   const ViewIcon = mode === 'compact' ? Rows3 : Rows2
   const viewLabel = `Show ${nextMode} view for ${widget.title}`
-  const dateFormat = useMemo(() => new Intl.DateTimeFormat(undefined,
-    { dateStyle: 'full', timeStyle: 'long', timeZone: property.timeZone }), [property.timeZone])
   return <article className={`monitor-widget monitor-${mode}`}>
     <div className="monitor-widget-header">
       <h3>{widget.title}</h3>
@@ -182,13 +180,13 @@ export function MonitoringWidget({ widget, sources, property, now, preview = fal
       onExpand={onViewChange && (expanded => onViewChange({ expanded })) }
       items={widget.values.map(value => ({
         id: value.id, content: <Measurement value={value} source={sources.get(value.sourceKey)} now={now}
-          dateFormat={dateFormat} detailed={mode === 'detailed'} propertyId={property.id} preview={preview} />,
+          timeZone={property.timeZone} detailed={mode === 'detailed'} propertyId={property.id} preview={preview} />,
       }))} />
   </article>
 }
 
-function Measurement({ value, source, now, dateFormat, detailed, propertyId, preview }: {
-  value: DashboardValue; source?: DashboardSource; now: number; dateFormat: Intl.DateTimeFormat; detailed: boolean
+function Measurement({ value, source, now, timeZone, detailed, propertyId, preview }: {
+  value: DashboardValue; source?: DashboardSource; now: number; timeZone: string; detailed: boolean
   propertyId: number; preview: boolean
 }) {
   const reading = source?.reading
@@ -211,11 +209,12 @@ function Measurement({ value, source, now, dateFormat, detailed, propertyId, pre
       : numeric.format(shown) + (source?.unit === '%' ? '%' : source?.unit ? ` ${source.unit}` : '')
       : reading.flag !== null ? (reading.flag ? 'ON' : 'OFF') : reading.code!
     summary = freshnessLabels[tier]
-    stamp = dateFormat.format(at)
+    // Property-local time with the shared app format; the UTC instant stays only in <time dateTime>.
+    stamp = formatMoment(reading.observedAt, timeZone)
     originalStamp = reading.observedAt
     provenance = provenanceLabels[reading.provenance]
   }
-  const tooltip = [origin, summary, stamp && `${stamp} (${originalStamp})`, provenance].filter(Boolean).join(' · ')
+  const tooltip = [origin, summary, stamp, provenance].filter(Boolean).join(' · ')
   const base = `/properties/${propertyId}`
   const route = !preview && source && (source.provider === 'simulator'
     ? /^\d+$/.test(source.deviceId) && source.route === `${base}/devices/${source.deviceId}`

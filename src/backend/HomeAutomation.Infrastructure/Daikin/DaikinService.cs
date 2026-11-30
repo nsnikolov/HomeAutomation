@@ -269,30 +269,29 @@ public sealed class DaikinService
             if (device.Equipment != DaikinEquipment.AirConditioner) throw new DaikinFailure("unsupportedCommand");
             if (!CanUseForManualCommand(device, clock.GetUtcNow(), TimeSpan.FromMinutes(options.FreshMinutes)))
                 throw new DaikinFailure("deviceUnavailable");
-            var change = ResolveManualChange(device, command);
-            var tokens = change.AlreadyApplied ? null : await TokensAsync(account, false, force: false, ct, manual);
+            var steps = PlanManualChange(device, command);
+            var sends = steps.Count(step => !step.Change.AlreadyApplied);
+            var tokens = sends == 0 ? null : await TokensAsync(account, false, force: false, ct, manual);
             if (!await permissions.CanReadAsync(user, property, ct)) throw new DaikinFailure("notFound");
-            if (tokens is not null) await ReserveAsync(false, ct, manual);
+            // Every PATCH is budgeted before the first one is sent, so a budget refusal never leaves a half-applied change.
+            for (var reserved = 0; reserved < sends; reserved++) await ReserveAsync(false, ct, manual);
             if (!CanUseForManualCommand(device, clock.GetUtcNow(), TimeSpan.FromMinutes(options.FreshMinutes)))
                 throw new DaikinFailure("deviceUnavailable");
-            var modeContext = command.Operation is "temperature" or "fan" ? device.Mode : null;
-            audit = await store.StartCommandAsync(user, id, property, command, modeContext, ct);
-            var status = change.AlreadyApplied ? "alreadyApplied" : DaikinCommandStatus.Awaiting;
-            if (tokens is not null)
-            {
-                manual.Writes++;
-                try { await client.PatchAsync(tokens.AccessToken, device, change, ct); }
-                catch (DaikinFailure error)
+            var modeContext = ModeScoped(command.Operation) ? device.Mode : null;
+            var sent = device;
+            var results = await DispatchAsync(steps,
+                async step => audit = await store.StartCommandAsync(user, id, property, step.Command, modeContext, ct),
+                async change =>
                 {
-                    status = error.Status == "unavailable" ? DaikinCommandStatus.Uncertain : "failed";
-                    if (error.Status is "rateLimited" or "reauthorizationRequired")
-                        await RecordFailureAsync(error, CancellationToken.None);
-                }
-                catch (Exception error) when (error is HttpRequestException or OperationCanceledException) { status = DaikinCommandStatus.Uncertain; }
-            }
-            await store.FinishCommandAsync(audit, status, CancellationToken.None);
-            if (status == DaikinCommandStatus.Awaiting) confirmation.Schedule(audit);
-            return new(audit, command.Operation, command.Value, status, clock.GetUtcNow(), modeContext);
+                    manual.Writes++;
+                    await client.PatchAsync(tokens!.AccessToken, sent, change, ct);
+                },
+                (step, status) => store.FinishCommandAsync(step, status, CancellationToken.None),
+                error => RecordFailureAsync(error, CancellationToken.None));
+            foreach (var result in results.Where(result => result.Status == DaikinCommandStatus.Awaiting))
+                confirmation.Schedule(result.Audit);
+            var last = results[^1];
+            return new(last.Audit, last.Step.Command.Operation, last.Step.Command.Value, last.Status, clock.GetUtcNow(), modeContext);
         }
         finally
         {
@@ -387,12 +386,63 @@ public sealed class DaikinService
         device.Connectivity == Connectivity.Online && !device.InvalidSourceTime &&
         (device.SourceAt is not { } source || source <= now && now - source <= sourceLifetime);
 
+    /// <summary>Operations whose ONECTA path embeds the operating mode, so the reviewed mode must still be current.</summary>
+    internal static bool ModeScoped(string operation) => operation is "temperature" or "fan" or "fanMode";
+
     internal static DaikinChange ResolveManualChange(DaikinDevice device, DaikinCommand command)
     {
-        if (command.Operation is "temperature" or "fan" &&
+        if (ModeScoped(command.Operation) &&
             (command.ExpectedMode is null || command.ExpectedMode != device.Mode))
             throw new DaikinFailure("modeChanged");
         return DaikinMapping.Validate(device, command) ?? throw new DaikinFailure("unsupportedCommand");
+    }
+
+    internal sealed record DaikinStep(DaikinCommand Command, DaikinChange Change);
+    internal sealed record DaikinStepResult(string Audit, DaikinStep Step, string Status);
+
+    /// <summary>
+    /// The PATCHes for one manual request, validated before anything is sent. A fixed speed requested outside fixed mode
+    /// first switches fanSpeed.currentMode to fixed and then writes modes/fixed, the order the ONECTA client library uses;
+    /// the speed write is skipped when the stored fixed speed already matches.
+    /// </summary>
+    internal static IReadOnlyList<DaikinStep> PlanManualChange(DaikinDevice device, DaikinCommand command)
+    {
+        var change = ResolveManualChange(device, command);
+        if (command.Operation != "fan" || device.FanMode == "fixed") return [new(command, change)];
+        var switchMode = new DaikinCommand("fanMode", "fixed", command.ExpectedMode);
+        var steps = new List<DaikinStep> { new(switchMode, ResolveManualChange(device, switchMode)) };
+        if (device.FixedFan != (decimal)change.Value) steps.Add(new(command, change with { AlreadyApplied = false }));
+        return steps;
+    }
+
+    /// <summary>
+    /// Audits each step as its own command (dispatched before transport, then accepted, failed or uncertain) and stops at the
+    /// first step that ONECTA did not accept, so a later step is never sent after a rejected or ambiguous one.
+    /// </summary>
+    internal static async Task<IReadOnlyList<DaikinStepResult>> DispatchAsync(IReadOnlyList<DaikinStep> steps,
+        Func<DaikinStep, Task<string>> start, Func<DaikinChange, Task> patch, Func<string, string, Task> finish,
+        Func<DaikinFailure, Task> providerFailure)
+    {
+        var results = new List<DaikinStepResult>();
+        foreach (var step in steps)
+        {
+            var audit = await start(step);
+            var status = step.Change.AlreadyApplied ? "alreadyApplied" : DaikinCommandStatus.Awaiting;
+            if (!step.Change.AlreadyApplied)
+            {
+                try { await patch(step.Change); }
+                catch (DaikinFailure error)
+                {
+                    status = error.Status == "unavailable" ? DaikinCommandStatus.Uncertain : "failed";
+                    if (error.Status is "rateLimited" or "reauthorizationRequired") await providerFailure(error);
+                }
+                catch (Exception error) when (error is HttpRequestException or OperationCanceledException) { status = DaikinCommandStatus.Uncertain; }
+            }
+            await finish(audit, status);
+            results.Add(new(audit, step, status));
+            if (status is not (DaikinCommandStatus.Awaiting or "alreadyApplied")) break;
+        }
+        return results;
     }
 
     private static bool IsNewerRead(DaikinDevice device, DaikinOutcome command) =>
@@ -401,7 +451,7 @@ public sealed class DaikinService
 
     internal static bool MatchesCommand(DaikinDevice device, DaikinOutcome command) =>
         IsNewerRead(device, command) && !device.CachedResponse && !device.InvalidSourceTime && device.Connectivity == Connectivity.Online &&
-        (command.Operation is not ("temperature" or "fan") ||
+        (!ModeScoped(command.Operation) ||
             command.ModeContext is not null && command.ModeContext == device.Mode) &&
         DaikinMapping.Validate(device, new(command.Operation, command.Value))?.AlreadyApplied == true;
 
