@@ -1,15 +1,24 @@
-import { useRef, useState, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router'
+import { AirVent, Check, Eye, Lock, Minus, Plus, Power, RotateCcw, ThermometerSun, Droplet, X } from 'lucide-react'
 import { api, ApiError } from '../shared/api'
 import { ActionMenu } from '../shared/ActionMenu'
 import { ConfirmDialog } from '../shared/ConfirmDialog'
-import { Button, Card, Input } from '../shared/ui'
+import { Button, Card } from '../shared/ui'
 import { formatMoment, humanize } from '../shared/utils'
-import type { DaikinDevice, DaikinRange, Property } from '../shared/types'
+import type { DaikinDevice, DaikinOutcome, DaikinRange, Property } from '../shared/types'
 import { AssignHere } from './AssignHere'
 import { HistoryChart } from './Energy'
 import { DeviceCardOrder, useDevicePreferences } from './DeviceCardOrder'
+import { TileIcon } from './TileIcon'
+import { ChoiceMenu } from './daikin/ChoiceMenu'
+import { FanIcon, HeatPumpGlyph, ModeIcon, Spinner } from './daikin/icons'
+import {
+  commandErrors, daikinSummary, daikinViewKey, decimalsOf, fanChoices, fanCurrent, formatTemperature, formatValue,
+  genericCommandError, latestByOperation, modeLabel, operationLabels, outcomeLabels, rangeAllows, statusLabels, statusTone,
+  successStatuses, summaryText, waitingStatuses, type DaikinView,
+} from './daikin/model'
 
 const statusText: Record<string, string> = {
   notConfigured: 'ONECTA developer credentials are required.',
@@ -23,28 +32,17 @@ const statusText: Record<string, string> = {
   waitingForSchema: 'Apply the ONECTA database migration before connecting an account.',
 }
 
-const outcomes: Record<string, string> = {
-  dispatched: 'Command dispatched', awaitingConfirmation: 'Awaiting confirmation', confirmed: 'Device state confirmed',
-  pending: 'Command pending', failed: 'Command failed', uncertain: 'Outcome uncertain. Awaiting device readback.',
-  verified: 'Device state verified', alreadyApplied: 'Device already reports the requested state',
-}
-
-const commandErrors: Record<string, string> = {
-  readOnly: 'Physical writes are disabled.',
-  unsupportedCommand: 'This operation or value is unsupported for the current device and mode.',
-  deviceUnavailable: 'ONECTA could not establish current reachability and device state.',
-  modeChanged: 'The reported mode changed. Review the device and apply the setting again.',
-  unresolvedCommand: 'The previous command still needs a device readback.',
-  reauthorizationRequired: 'Reconnect ONECTA before issuing commands.',
-  rateLimited: 'The ONECTA request budget is temporarily limited.',
-  manualBudgetReserved: 'The remaining ONECTA budget is reserved for monitoring and confirmation.',
-  forbidden: 'This account cannot control the device.',
-}
-
 const waterCurves = [
   { metric: 'leavingWaterTemperature', label: 'Leaving water', color: '#11846d' },
   { metric: 'targetLeavingWaterTemperature', label: 'Water target', color: '#5373c7' },
 ] as const
+
+const lockReason = 'Само наблюдение: ръчният запис е изключен или акаунтът няма права за управление.'
+const successMs = 4000
+
+function storedView(): DaikinView {
+  try { return localStorage.getItem(daikinViewKey) === 'detailed' ? 'detailed' : 'compact' } catch { return 'compact' }
+}
 
 export function DaikinPanel({ property }: { property: Property }) {
   const preferences = useDevicePreferences(property.id, 'daikin')
@@ -70,25 +68,38 @@ export function DaikinPanel({ property }: { property: Property }) {
     onSettled: () => cache.invalidateQueries({ queryKey: key }),
   })
   const [confirming, setConfirming] = useState<'reconnect' | 'disconnect' | null>(null)
+  const [view, setView] = useState(storedView)
+  const summary = state ? daikinSummary(state.devices) : null
+  function changeView(next: DaikinView) {
+    setView(next)
+    try { localStorage.setItem(daikinViewKey, next) } catch { /* the choice still applies to this visit */ }
+  }
 
   return <section aria-label="Daikin ONECTA">
     <div className="page-heading"><h1>Daikin ONECTA</h1>
       <p>{query.isError ? 'ONECTA status could not be loaded.' : state ? statusText[state.status] ?? humanize(state.status) : 'Loading ONECTA…'}</p>
+      {summary && <p className="daikin-summary">{summaryText(summary)}</p>}
       {state?.lastSuccess && <p>Last synchronized {formatMoment(state.lastSuccess, property.timeZone)}</p>}
     </div>
-    {state?.manage && <div className="filters">
-      {params.get('onecta') === 'finish' && <Button onClick={() => action.mutate('complete')} disabled={action.isPending}>Finish connecting</Button>}
-      {state.status === 'disconnected'
-        ? <Button variant="outline" onClick={() => action.mutate('connect')} disabled={action.isPending}>Connect account</Button>
-        : <>
-          <Button variant="outline" onClick={() => action.mutate('refresh')} disabled={action.isPending}>Refresh discovery</Button>
-          <ActionMenu label="ONECTA account actions" items={[
-            { label: 'Reconnect account…', disabled: action.isPending, onSelect: () => setConfirming('reconnect') },
-            { label: 'Disconnect account…', destructive: true, disabled: action.isPending, onSelect: () => setConfirming('disconnect') },
-          ]} />
-        </>}
-      {action.isError && <p role="alert">ONECTA account action failed. Check the connection status.</p>}
-    </div>}
+    <div className="daikin-toolbar">
+      {!!(state?.devices.length) && <div className="monitor-view-toggle" role="group" aria-label="Изглед на картите">
+        {([['compact', 'Компактно'], ['detailed', 'Подробно']] as const).map(([value, label]) =>
+          <button key={value} type="button" aria-pressed={view === value} onClick={() => changeView(value)}>{label}</button>)}
+      </div>}
+      {state?.manage && <div className="filters">
+        {params.get('onecta') === 'finish' && <Button onClick={() => action.mutate('complete')} disabled={action.isPending}>Finish connecting</Button>}
+        {state.status === 'disconnected'
+          ? <Button variant="outline" onClick={() => action.mutate('connect')} disabled={action.isPending}>Connect account</Button>
+          : <>
+            <Button variant="outline" onClick={() => action.mutate('refresh')} disabled={action.isPending}>Refresh discovery</Button>
+            <ActionMenu label="ONECTA account actions" items={[
+              { label: 'Reconnect account…', disabled: action.isPending, onSelect: () => setConfirming('reconnect') },
+              { label: 'Disconnect account…', destructive: true, disabled: action.isPending, onSelect: () => setConfirming('disconnect') },
+            ]} />
+          </>}
+        {action.isError && <p role="alert">ONECTA account action failed. Check the connection status.</p>}
+      </div>}
+    </div>
     <ConfirmDialog open={confirming === 'reconnect'} title="Reconnect the ONECTA account?" confirmLabel="Continue to Daikin"
       onCancel={() => setConfirming(null)} onConfirm={async () => { await action.mutateAsync('connect') }}
       errorText={() => 'ONECTA reconnection could not start. Check the connection status and try again.'}>
@@ -108,8 +119,8 @@ export function DaikinPanel({ property }: { property: Property }) {
     </ConfirmDialog>
     {preferences.error && <p className="muted" role="alert">{preferences.error}</p>}
     {!!state?.devices.length && <section className="room"><h2>Assigned devices</h2>
-      <DeviceCardOrder items={state.devices} group="assigned" preferences={preferences}>{unit =>
-        <DaikinDeviceCard device={unit} property={property} writes={state.writes} />}</DeviceCardOrder>
+      <DeviceCardOrder items={state.devices} group="assigned" preferences={preferences} className="daikin-grid">{unit =>
+        <DaikinDeviceCard device={unit} property={property} writes={state.writes} detailed={view === 'detailed'} />}</DeviceCardOrder>
     </section>}
     {!!state?.unassigned.length && <section className="room"><h2>Unassigned devices</h2>
       <DeviceCardOrder items={state.unassigned} group="unassigned" preferences={preferences}>{unit =>
@@ -119,7 +130,115 @@ export function DaikinPanel({ property }: { property: Property }) {
   </section>
 }
 
-export function DaikinDeviceCard({ device, property, writes }: { device: DaikinDevice; property: Property; writes: boolean }) {
+export function DaikinDeviceCard({ device, property, writes, detailed = false }: {
+  device: DaikinDevice; property: Property; writes: boolean; detailed?: boolean
+}) {
+  return device.equipment === 'heatPump'
+    ? <HeatPumpCard device={device} property={property} detailed={detailed} />
+    : <AirConditionerCard device={device} property={property} writes={writes} detailed={detailed} />
+}
+
+function lastData(at: string, timeZone: string) {
+  const date = new Date(at)
+  if (Number.isNaN(date.getTime())) return '—'
+  const day = (value: Date) => new Intl.DateTimeFormat('en-CA', { timeZone, dateStyle: 'short' }).format(value)
+  const time = new Intl.DateTimeFormat('bg-BG', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(date)
+  return day(date) === day(new Date()) ? time
+    : `${new Intl.DateTimeFormat('bg-BG', { timeZone, day: '2-digit', month: '2-digit' }).format(date)} ${time}`
+}
+
+function StatusDot({ device, timeZone }: { device: DaikinDevice; timeZone: string }) {
+  const tone = statusTone(device)
+  const text = [statusLabels[tone], device.model || null, `Последни данни: ${lastData(device.observedAt, timeZone)}`].filter(Boolean).join(' · ')
+  return <span className="daikin-dot" data-tone={tone} role="img" aria-label={text} title={text} />
+}
+
+function CardHead({ icon, device, timeZone, children }: { icon: ReactNode; device: DaikinDevice; timeZone: string; children?: ReactNode }) {
+  return <header className="daikin-card-head">
+    <span className="daikin-device-icon" aria-hidden>{icon}</span>
+    <h2 className="daikin-name" title={device.name}>{device.name}</h2>
+    <StatusDot device={device} timeZone={timeZone} />
+    <span className="daikin-head-end">{children}</span>
+  </header>
+}
+
+function OutdoorLine({ device }: { device: DaikinDevice }) {
+  if (device.outdoor === null && device.humidity === null) return null
+  return <p className="daikin-ambient">
+    {device.outdoor !== null && <span><ThermometerSun size={15} aria-hidden /> навън {formatTemperature(device.outdoor)}</span>}
+    {device.humidity !== null && <span><Droplet size={15} aria-hidden /> влажност {device.humidity}%</span>}
+  </p>
+}
+
+function ReadOnlyChip() {
+  return <span className="daikin-chip" data-tone="info"><Eye size={14} aria-hidden />Само наблюдение</span>
+}
+
+function Details({ open, rows, children }: { open: boolean; rows: [string, ReactNode][]; children?: ReactNode }) {
+  return <details className="daikin-details" open={open}>
+    <summary>Детайли</summary>
+    <dl className="device-readings">{rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+    {children}
+  </details>
+}
+
+function sourceRows(device: DaikinDevice, timeZone: string): [string, ReactNode][] {
+  return [
+    ['Модел', device.model || '—'],
+    [device.sourceAt ? 'Наблюдение от устройството' : 'Снимка от облака', formatMoment(device.observedAt, timeZone)],
+    ...(device.sourceAt && device.providerReceivedAt
+      ? [['Последно успешно четене', formatMoment(device.providerReceivedAt, timeZone)] as [string, ReactNode]] : []),
+  ]
+}
+
+type Feedback =
+  | { kind: 'waiting' | 'uncertain'; text: string }
+  | { kind: 'success' }
+  | { kind: 'error'; text: string; detail: string; key: string; retry: () => void; retryDisabled: boolean }
+
+function ControlFeedback({ feedback, dismiss }: { feedback: Feedback | null; dismiss: (key: string) => void }) {
+  if (!feedback) return null
+  if (feedback.kind === 'success') return <p className="daikin-feedback" data-kind="success" role="status">
+    <Check size={14} aria-hidden />Потвърдено</p>
+  if (feedback.kind !== 'error') return <p className="daikin-feedback" data-kind={feedback.kind} role="status">{feedback.text}</p>
+  return <div className="daikin-feedback" data-kind="error" role="alert" title={feedback.detail}>
+    <span>{feedback.text}</span>
+    <button type="button" className="daikin-retry" disabled={feedback.retryDisabled} onClick={feedback.retry}>
+      <RotateCcw size={14} aria-hidden />Опитай пак</button>
+    <button type="button" className="daikin-dismiss" aria-label="Скрий съобщението" onClick={() => dismiss(feedback.key)}>
+      <X size={14} aria-hidden /></button>
+  </div>
+}
+
+/** Operations whose own command reached a confirmed state while this card was open; each shows a check for a few seconds. */
+function useConfirmationFlash(outcomes: DaikinOutcome[], ownId: string | undefined) {
+  const seen = useRef<Map<string, string> | null>(null)
+  const timers = useRef<ReturnType<typeof setTimeout>[]>([])
+  const [flashes, setFlashes] = useState<ReadonlySet<string>>(() => new Set())
+  const signature = outcomes.map(outcome => `${outcome.id}:${outcome.status}`).join('|')
+  const latest = useRef(outcomes)
+  latest.current = outcomes
+  useEffect(() => {
+    const previous = seen.current
+    seen.current = new Map(latest.current.map(outcome => [outcome.id, outcome.status]))
+    if (!previous) return
+    const done = latest.current.filter(outcome => successStatuses.includes(outcome.status) && (previous.has(outcome.id)
+      ? !successStatuses.includes(previous.get(outcome.id)!) : outcome.id === ownId)).map(outcome => outcome.operation)
+    if (!done.length) return
+    setFlashes(current => new Set([...current, ...done]))
+    timers.current.push(setTimeout(() => setFlashes(current => {
+      const next = new Set(current)
+      done.forEach(operation => next.delete(operation))
+      return next
+    }), successMs))
+  }, [signature, ownId])
+  useEffect(() => () => timers.current.forEach(clearTimeout), [])
+  return flashes
+}
+
+function AirConditionerCard({ device, property, writes, detailed }: {
+  device: DaikinDevice; property: Property; writes: boolean; detailed: boolean
+}) {
   const cache = useQueryClient()
   const submitting = useRef(false)
   const command = useMutation({
@@ -132,7 +251,6 @@ export function DaikinDeviceCard({ device, property, writes }: { device: DaikinD
   })
   const effective = command.data && (!device.command || Date.parse(command.data.updatedAt) > Date.parse(device.command.updatedAt))
     && !(device.command?.id === command.data.id && ['verified', 'confirmed'].includes(device.command.status)) ? command.data : device.command
-  const heatPump = device.equipment === 'heatPump'
   const supportedAc = device.equipment === 'airConditioner'
   const visible = new Map(device.openCommands?.map(open => [open.id, open]))
   if (effective) visible.set(effective.id, effective)
@@ -144,96 +262,194 @@ export function DaikinDeviceCard({ device, property, writes }: { device: DaikinD
         (operation === 'mode' && ['temperature', 'fan'].includes(open.operation)) ||
         (open.operation === 'mode' && ['temperature', 'fan'].includes(operation))))
   }
-  const reading = (value: number | null, units: string) => value === null ? 'Unavailable' : `${value} ${units}`
-  const state = (value: boolean | null | undefined) => value == null ? 'Unavailable' : value ? 'Active' : 'Clear'
-  const modeName = (value: string | null | undefined) => value ? humanize(value) : 'Unavailable'
-  const water = device.water
-  const fields = [
-    ['Power', device.power ? humanize(device.power) : 'Unavailable'],
-    ['Operating mode', device.mode ? humanize(device.mode) : 'Unavailable'],
-    ...(heatPump ? [
-      ['Leaving water', reading(water?.leaving ?? null, '°C')],
-      ['Water target', reading(water?.target ?? null, '°C')],
-      ['Outdoor temperature', reading(device.outdoor, '°C')],
-      ['Heating control', modeName(water?.controlMode)],
-      ['Setpoint mode', modeName(water?.setpointMode)],
-      ['Warning', state(water?.warning)], ['Emergency', state(water?.emergency)],
-    ] : [
-      ['Indoor temperature', reading(device.indoor, '°C')], ['Target temperature', reading(device.target, '°C')],
-      ...(device.outdoor === null ? [] : [['Outdoor temperature', reading(device.outdoor, '°C')]]),
-      ...(device.humidity === null ? [] : [['Humidity', reading(device.humidity, '%')]]),
-      ...(device.fanMode ? [['Fan', [humanize(device.fanMode), device.fan].filter(value => value !== null).join(' · ')]] : []),
-    ]),
-  ]
   function submit(operation: string, value: string) {
     if (blocked(operation) || submitting.current) return
     submitting.current = true
     const expectedMode = operation === 'temperature' || operation === 'fan' ? device.mode : undefined
     command.mutate({ operation, value, expectedMode })
   }
-  return <Card className="device-card">
-    <h2>{device.name}</h2>
-    {device.model && <p>{device.model}</p>}
-    <p>{humanize(device.connectivity)} · {humanize(device.quality)}</p>
-    <p>{device.sourceAt ? 'Source observation' : 'Cloud snapshot received'} {formatMoment(device.observedAt, property.timeZone)}</p>
-    {device.sourceAt && device.providerReceivedAt &&
-      <p>Last successful read {formatMoment(device.providerReceivedAt, property.timeZone)}</p>}
-    {device.fault && <p>Fault {device.fault}</p>}
-    <dl className="device-readings">{fields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-    {heatPump ? <><p>Read-only heat-pump monitoring</p><WaterHistory device={device} property={property} /></>
-      : supportedAc ? <>
-        {!writes && <p>Read-only monitoring · physical writes disabled or unauthorized</p>}
-        {writes && <p>Manual writes enabled · ONECTA reachability checked before dispatch</p>}
-        {deviceBlocked && <p>Further commands are paused while this device awaits readback.</p>}
-        <Choice label="Power" choices={device.controls.power} selected={device.quality === 'fresh' ? device.power : null}
-          disabled={blocked('power')} change={value => submit('power', value)} />
-        <Choice label="Mode" choices={device.controls.modes} selected={device.quality === 'fresh' ? device.mode : null}
-          disabled={blocked('mode')} change={value => submit('mode', value)} />
-        <TemperatureControl key={`${device.mode}:${device.target}`} range={device.controls.temperature} current={device.target} disabled={blocked('temperature')}
-          change={value => submit('temperature', value)} />
-        <NumberControl label="Fixed fan speed command" range={device.controls.fan} disabled={blocked('fan')} change={value => submit('fan', value)} />
-      </> : <p>Read-only monitoring</p>}
-    {command.isPending && <p role="status">Command pending</p>}
-    {command.isError && <p role="alert">{command.error instanceof ApiError && command.error.code &&
-      Object.hasOwn(commandErrors, command.error.code) ? commandErrors[command.error.code]
-      : 'Command could not be confirmed. Check the device and command status.'}</p>}
-    {[...visible.values()].map(outcome => <p key={outcome.id} role="status">{outcomes[outcome.status] ?? humanize(outcome.status)}
-      {' · '}{humanize(outcome.operation)} {outcome.value}</p>)}
+
+  const outcomes = [...visible.values()]
+  const latest = latestByOperation(outcomes)
+  const flashes = useConfirmationFlash(outcomes, command.data?.id)
+  const [dismissed, setDismissed] = useState<string | null>(null)
+  const range = device.controls.temperature
+  const decimals = range ? decimalsOf(range.step) : 1
+  const errorKey = command.isError ? `request:${command.submittedAt}` : ''
+
+  function busy(operation: string) {
+    const outcome = latest.get(operation)
+    return command.isPending && command.variables?.operation === operation || !!outcome && waitingStatuses.includes(outcome.status)
+  }
+  function feedback(operation: string): Feedback | null {
+    const outcome = latest.get(operation)
+    if (command.isPending && command.variables?.operation === operation) return null
+    if (outcome?.status === 'uncertain') return { kind: 'uncertain',
+      text: `Неясен резултат: ${formatValue(operation, outcome.value, decimals)}. Командите са спрени до отчитане от устройството.` }
+    const request = command.variables
+    if (command.isError && request?.operation === operation && dismissed !== errorKey) {
+      const code = command.error instanceof ApiError ? command.error.code : undefined
+      return { kind: 'error', key: errorKey, retryDisabled: blocked(operation),
+        text: code && Object.hasOwn(commandErrors, code) ? commandErrors[code] : genericCommandError,
+        detail: [operationLabels[operation], formatValue(operation, request.value, decimals), code,
+          command.error instanceof Error ? command.error.message : null].filter(Boolean).join(' · '),
+        retry: () => submit(operation, request.value) }
+    }
+    if (outcome && waitingStatuses.includes(outcome.status)) return { kind: 'waiting',
+      text: `Чака потвърждение: ${formatValue(operation, outcome.value, decimals)}` }
+    if (outcome?.status === 'failed' && dismissed !== outcome.id) return { kind: 'error', key: outcome.id, retryDisabled: blocked(operation),
+      text: 'ONECTA отказа командата.', retry: () => submit(operation, outcome.value),
+      detail: `${operationLabels[operation]} · ${formatValue(operation, outcome.value, decimals)} · ${outcomeLabels.failed}` }
+    return flashes.has(operation) ? { kind: 'success' } : null
+  }
+  const anyUncertain = outcomes.some(outcome => outcome.status === 'uncertain')
+  const known = device.power === 'on' || device.power === 'off'
+  const on = device.power === 'on'
+  const next = on ? 'off' : 'on'
+  const fanNow = fanCurrent(device)
+  const fanOptions = fanChoices(device.controls.fan)
+  const modeChoices = device.controls.modes.map(value => ({ value, label: modeLabel(value), icon: <ModeIcon mode={value} /> }))
+
+  return <Card className="device-card daikin-card" data-power={device.power === 'off' ? 'off' : undefined}>
+    <CardHead icon={<AirVent size={20} />} device={device} timeZone={property.timeZone}>
+      {supportedAc && !writes && <span className="daikin-lock" role="img" aria-label={lockReason} title={lockReason}>
+        <Lock size={15} aria-hidden /></span>}
+      {supportedAc && <button type="button" className="daikin-power" aria-label="Захранване" aria-pressed={on}
+        aria-busy={busy('power') || undefined}
+        title={!known ? 'Състоянието на захранването е неизвестно' : on ? 'Изключи' : 'Включи'}
+        disabled={!known || !device.controls.power.includes(next) || blocked('power')} onClick={() => submit('power', next)}>
+        {busy('power') ? <Spinner size={20} /> : <Power size={20} aria-hidden />}
+      </button>}
+    </CardHead>
+    {!supportedAc && <ReadOnlyChip />}
+    <ControlFeedback feedback={feedback('power')} dismiss={setDismissed} />
+    {device.fault && <p className="daikin-chip" data-tone="alarm">Грешка {device.fault}</p>}
+    <div className="daikin-values">
+      <div className="daikin-reading" title="Температура в стаята">
+        <TileIcon model={{ icon: 'thermometer', tone: 'temperature' }} />
+        <span className="sr-only">Вътре </span><strong className="daikin-big">{formatTemperature(device.indoor)}</strong>
+      </div>
+      <div className="daikin-control">
+        <TargetStepper key={`${device.mode}:${device.target}`} range={range} current={device.target}
+          disabled={blocked('temperature')} busy={busy('temperature')} apply={value => submit('temperature', value)} />
+        <ControlFeedback feedback={feedback('temperature')} dismiss={setDismissed} />
+      </div>
+    </div>
+    <OutdoorLine device={device} />
+    <div className="daikin-menus">
+      <div className="daikin-control">
+        {modeChoices.length && supportedAc
+          ? <ChoiceMenu label="Режим" current={{ label: modeLabel(device.mode), icon: <ModeIcon mode={device.mode} /> }}
+            selected={device.quality === 'fresh' ? device.mode : null} choices={modeChoices}
+            disabled={blocked('mode')} busy={busy('mode')} onSelect={value => submit('mode', value)} />
+          : <StaticValue label="Режим" text={modeLabel(device.mode)} icon={<ModeIcon mode={device.mode} />}
+            title="Режимът не може да се променя оттук." />}
+        <ControlFeedback feedback={feedback('mode')} dismiss={setDismissed} />
+      </div>
+      {(fanNow || fanOptions.length > 0) && <div className="daikin-control">
+        {fanOptions.length && supportedAc
+          ? <ChoiceMenu label="Вентилатор" current={{ label: fanNow?.label ?? 'Неизвестно', icon: <FanIcon choice={fanNow} /> }}
+            selected={device.fanMode === 'fixed' && device.fan !== null ? String(device.fan) : null}
+            choices={fanOptions.map(choice => ({ value: choice.value, label: choice.label, icon: <FanIcon choice={choice} /> }))}
+            disabled={blocked('fan')} busy={busy('fan')} onSelect={value => submit('fan', value)} />
+          : <StaticValue label="Вентилатор" text={fanNow!.label} icon={<FanIcon choice={fanNow} />}
+            title={fanNow!.kind === 'fixed' ? 'Скоростта на вентилатора не може да се променя оттук.'
+              : 'Приложението може да задава само фиксирана скорост, и то когато вентилаторът вече е на фиксиран режим. Авто и Тихо се сменят от приложението ONECTA.'} />}
+        <ControlFeedback feedback={feedback('fan')} dismiss={setDismissed} />
+      </div>}
+    </div>
+    {deviceBlocked && !anyUncertain && <p className="daikin-feedback" data-kind="uncertain" role="status">
+      Командите са спрени, докато устройството потвърди предишна команда.</p>}
+    <Details open={detailed} rows={[
+      ...sourceRows(device, property.timeZone),
+      ['Режим на работа', device.mode ? `${modeLabel(device.mode)} (${device.mode})` : '—'],
+      ['Захранване', device.power ? formatValue('power', device.power) : '—'],
+      ['Вентилатор', fanNow ? `${fanNow.label} (${device.fanMode})` : '—'],
+      ...(range ? [['Диапазон на целта', `${range.min}–${range.max} °C · стъпка ${range.step}`] as [string, ReactNode]] : []),
+    ]}>
+      {outcomes.length > 0 && <ul className="daikin-history" aria-label="Последни команди">
+        {outcomes.map(outcome => <li key={outcome.id}>
+          {operationLabels[outcome.operation] ?? humanize(outcome.operation)} {formatValue(outcome.operation, outcome.value, decimals)}
+          {' · '}{outcomeLabels[outcome.status] ?? humanize(outcome.status)}</li>)}
+      </ul>}
+    </Details>
   </Card>
 }
 
-function Choice({ label, choices, selected, disabled, change }: {
-  label: string; choices: string[]; selected: string | null; disabled: boolean; change: (value: string) => void
-}) {
-  if (!choices.length) return null
-  return <div className="filters"><span>{label} controls</span>{choices.map(value =>
-    <Button key={value} variant="outline" disabled={disabled || value === selected} onClick={() => change(value)}>{humanize(value)}</Button>)}</div>
+function StaticValue({ label, text, icon, title }: { label: string; text: string; icon: ReactNode; title: string }) {
+  return <span className="daikin-static" title={title}>{icon}<span><span className="sr-only">{label}: </span>{text}</span></span>
 }
 
-function TemperatureControl({ range, current, disabled, change }: {
-  range: DaikinRange | null; current: number | null; disabled: boolean; change: (value: string) => void
+function TargetStepper({ range, current, disabled, busy, apply }: {
+  range: DaikinRange | null; current: number | null; disabled: boolean; busy: boolean; apply: (value: string) => void
 }) {
-  const [requested, setRequested] = useState<number | null>(null)
-  if (!range) return null
-  const target = requested ?? current
-  const lower = target === null ? null : Number((target - range.step).toFixed(8))
-  const higher = target === null ? null : Number((target + range.step).toFixed(8))
-  const allowed = (value: number | null) => value !== null && range.step > 0 && value >= range.min && value <= range.max &&
-    Math.abs((value - range.min) / range.step - Math.round((value - range.min) / range.step)) < 1e-7
-  return <div className="filters">
-    <span>Target controls · {range.min}–{range.max} °C · {range.step} °C step</span>
-    <Button aria-label="Lower target temperature" variant="outline" disabled={disabled || !allowed(lower)}
-      onClick={() => setRequested(lower)}>−</Button>
-    <Button aria-label="Raise target temperature" variant="outline" disabled={disabled || !allowed(higher)}
-      onClick={() => setRequested(higher)}>+</Button>
-    {requested !== null && requested !== current && <span>Requested target {requested} °C</span>}
-    <Button variant="outline" disabled={disabled || requested === current || !allowed(requested)}
-      onClick={() => {
-        if (requested === null) return
-        change(String(requested))
-        setRequested(null)
-      }}>Apply target</Button>
+  const [staged, setStaged] = useState<number | null>(null)
+  const hintId = useId()
+  const decimals = range ? decimalsOf(range.step) : 1
+  const value = staged ?? current
+  const hint = range ? `Диапазон ${formatTemperature(range.min)}–${formatTemperature(range.max)}, стъпка ${range.step} °C`
+    : 'Целевата температура не може да се променя в текущия режим.'
+  const lower = range && value !== null ? Number((value - range.step).toFixed(8)) : null
+  const higher = range && value !== null ? Number((value + range.step).toFixed(8)) : null
+  const changed = staged !== null && staged !== current
+  return <div className="daikin-stepper" role="group" aria-label="Целева температура" aria-describedby={hintId} title={hint}>
+    {busy ? <span className="monitor-tile-icon" data-tone="target" aria-hidden="true"><Spinner /></span>
+      : <TileIcon model={{ icon: 'targetTemperature', tone: 'target' }} />}
+    {range && <button type="button" className="daikin-step" aria-label="Намали целевата температура"
+      disabled={disabled || !rangeAllows(range, lower)} onClick={() => setStaged(lower)}><Minus size={16} aria-hidden /></button>}
+    <output className="daikin-target" data-staged={changed || undefined} aria-live="polite">{formatTemperature(value, decimals)}</output>
+    {range && <button type="button" className="daikin-step" aria-label="Увеличи целевата температура"
+      disabled={disabled || !rangeAllows(range, higher)} onClick={() => setStaged(higher)}><Plus size={16} aria-hidden /></button>}
+    {range && <span className="daikin-stage-actions" data-visible={changed || undefined} aria-hidden={!changed || undefined} inert={!changed}>
+      <button type="button" className="daikin-step daikin-apply" aria-label={`Приложи ${formatTemperature(staged, decimals)}`}
+        disabled={!changed || disabled || !rangeAllows(range, staged)}
+        onClick={() => {
+          if (staged === null) return
+          apply(String(staged))
+          setStaged(null)
+        }}><Check size={16} aria-hidden /></button>
+      <button type="button" className="daikin-step" aria-label="Откажи промяната" disabled={!changed}
+        onClick={() => setStaged(null)}><X size={16} aria-hidden /></button>
+    </span>}
+    <span id={hintId} className="sr-only">{hint}</span>
   </div>
+}
+
+function StateChip({ label, value, problem, tone }: { label: string; value: boolean | null | undefined; problem: string; tone: 'warn' | 'alarm' }) {
+  const state = value == null ? 'unknown' : value ? tone : 'ok'
+  return <span className="daikin-chip" data-tone={state}>{value == null ? `${label}: —` : value ? problem : `${label}: OK`}</span>
+}
+
+function HeatPumpCard({ device, property, detailed }: { device: DaikinDevice; property: Property; detailed: boolean }) {
+  const water = device.water
+  return <Card className="device-card daikin-card daikin-heatpump">
+    <CardHead icon={<HeatPumpGlyph size={20} />} device={device} timeZone={property.timeZone} />
+    <ReadOnlyChip />
+    {device.fault && <p className="daikin-chip" data-tone="alarm">Грешка {device.fault}</p>}
+    <div className="daikin-values">
+      <div className="daikin-reading">
+        <TileIcon model={{ icon: 'thermometerWater', tone: 'water' }} />
+        <span><strong className="daikin-big">{formatTemperature(water?.leaving)}</strong><small>Изходяща вода</small></span>
+      </div>
+      <div className="daikin-reading">
+        <TileIcon model={{ icon: 'thermometerWater', tone: 'target' }} />
+        <span><strong className="daikin-big">{formatTemperature(water?.target)}</strong><small>Целева вода</small></span>
+      </div>
+    </div>
+    <OutdoorLine device={device} />
+    <div className="daikin-chips">
+      <StateChip label="Предупреждение" value={water?.warning} problem="Предупреждение: активно" tone="warn" />
+      <StateChip label="Авария" value={water?.emergency} problem="Авария: активна" tone="alarm" />
+    </div>
+    <WaterHistory device={device} property={property} />
+    <Details open={detailed} rows={[
+      ...sourceRows(device, property.timeZone),
+      ['Управление на отоплението', water?.controlMode ? humanize(water.controlMode) : '—'],
+      ['Режим на зададената стойност', water?.setpointMode ? humanize(water.setpointMode) : '—'],
+      ['Режим на работа', device.mode ? modeLabel(device.mode) : '—'],
+      ['Захранване', device.power ? formatValue('power', device.power) : '—'],
+    ]} />
+  </Card>
 }
 
 function WaterHistory({ device, property }: { device: DaikinDevice; property: Property }) {
@@ -245,25 +461,11 @@ function WaterHistory({ device, property }: { device: DaikinDevice; property: Pr
     refetchInterval: 60_000,
   })
   return <>
-    <Button variant="outline" aria-expanded={open} onClick={() => setOpen(!open)}>
+    <Button variant="outline" className="daikin-history-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
       {open ? 'Hide water history' : 'Show water history'}
     </Button>
     {open && <HistoryChart property={property} title="Water temperatures" curves={[...waterCurves]} hours={24} unit="°C"
       pollSeconds={history.data?.pollSeconds ?? 900} minimumPoints={2} series={history.data?.series ?? []}
       pending={history.isPending} failed={history.isError} />}
   </>
-}
-
-function NumberControl({ label, range, disabled, change }: {
-  label: string; range: DaikinRange | null; disabled: boolean; change: (value: string) => void
-}) {
-  if (!range) return null
-  function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    change(String(new FormData(event.currentTarget).get('value')))
-  }
-  return <form className="filters" onSubmit={submit}>
-    <Input name="value" aria-label={label} type="number" min={range.min} max={range.max} step={range.step} required disabled={disabled} />
-    <Button variant="outline" type="submit" disabled={disabled}>Set {label.toLowerCase().replace(' command', '')}</Button>
-  </form>
 }

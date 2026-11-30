@@ -6,17 +6,17 @@ import {
 import type { TileIcon as TileIconModel, TileIconId } from './dashboardTileIcons'
 
 // Original glyphs drawn to match lucide: 24×24 viewBox, 2px round stroke, currentColor.
-type GlyphProps = SVGProps<SVGSVGElement> & { size?: number }
-function Glyph({ size = 18, children, ...props }: GlyphProps) {
+export type GlyphProps = SVGProps<SVGSVGElement> & { size?: number }
+export function Glyph({ size = 18, children, ...props }: GlyphProps) {
   return <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none"
     stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" {...props}>{children}</svg>
 }
 const thermometerBody = 'M10 4v10.54a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z'
 
-function WaterThermometerGlyph(props: GlyphProps) {
+export function WaterThermometerGlyph(props: GlyphProps) {
   return <Glyph {...props}><path d={thermometerBody} /><path d="M14 9q2-2 4 0t4 0" /><path d="M14 14q2-2 4 0t4 0" /></Glyph>
 }
-function TargetThermometerGlyph(props: GlyphProps) {
+export function TargetThermometerGlyph(props: GlyphProps) {
   return <Glyph {...props}><path d={thermometerBody} /><circle cx="17.5" cy="8.5" r="4" /><circle cx="17.5" cy="8.5" r=".75" /></Glyph>
 }
 function VoltageGlyph(props: GlyphProps) {

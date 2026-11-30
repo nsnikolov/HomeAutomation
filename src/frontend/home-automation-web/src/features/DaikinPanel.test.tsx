@@ -1,103 +1,316 @@
+import type { ReactNode } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { expect, it, vi } from 'vitest'
-import { DaikinDeviceCard } from './DaikinPanel'
-import type { DaikinDevice } from '../shared/types'
-import { api } from '../shared/api'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DaikinDeviceCard, DaikinPanel } from './DaikinPanel'
+import type { DaikinDevice, DaikinOutcome } from '../shared/types'
+import { api, ApiError } from '../shared/api'
+import { daikinSummary, daikinViewKey, fanChoices, fanCurrent, statusTone, summaryText } from './daikin/model'
 
+// Every test mocks the command layer; nothing here can reach ONECTA or a device.
 const device: DaikinDevice = {
-  id: 'fixture', name: 'Upstairs', model: 'Fixture', roomId: null, connectivity: 'online', quality: 'fresh',
+  id: 'fixture', name: 'Upstairs', model: 'dx4', roomId: null, connectivity: 'online', quality: 'fresh',
   observedAt: '2026-11-21T12:00:00Z', sourceAt: '2026-11-21T12:00:00Z', power: 'on', mode: 'heating',
-  indoor: 18, target: 16, outdoor: null, humidity: null, fan: null, fanMode: null, fault: null, command: null,
+  indoor: 18, target: 16, outdoor: -5, humidity: null, fan: null, fanMode: null, fault: null, command: null,
   equipment: 'airConditioner', water: null,
   controls: { power: ['on', 'off'], modes: ['heating', 'cooling'], temperature: { min: 16, max: 24, step: 0.5 }, fan: null },
 }
 const property = { id: 1, name: 'Property', timeZone: 'Europe/Sofia' }
+const outcome = (patch: Partial<DaikinOutcome>): DaikinOutcome =>
+  ({ id: 'cmd', operation: 'power', value: 'off', status: 'awaitingConfirmation', updatedAt: device.observedAt, ...patch })
 
-function view(unit: DaikinDevice, writes: boolean) {
-  return render(<QueryClientProvider client={new QueryClient()}>
-    <DaikinDeviceCard device={unit} property={property} writes={writes} />
-  </QueryClientProvider>)
+function wrap(node: ReactNode) {
+  return <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>{node}</QueryClientProvider>
 }
+function view(unit: DaikinDevice, writes = true) {
+  return render(wrap(<DaikinDeviceCard device={unit} property={property} writes={writes} />))
+}
+const power = () => screen.getByRole('button', { name: 'Захранване' })
+const raise = () => screen.getByRole('button', { name: 'Увеличи целевата температура' })
+const lower = () => screen.getByRole('button', { name: 'Намали целевата температура' })
+const target = () => within(screen.getByRole('group', { name: 'Целева температура' })).getByRole('status')
+let command: ReturnType<typeof vi.spyOn>
 
-it('keeps controls disabled in read-only mode and hides unsupported fan control', () => {
-  view(device, false)
-  expect(screen.getByText('18 °C')).toBeInTheDocument()
-  expect(screen.getByRole('button', { name: 'Off' })).toBeDisabled()
-  expect(screen.getByRole('button', { name: 'Raise target temperature' })).toBeDisabled()
-  expect(screen.queryByLabelText('Fixed fan speed command')).not.toBeInTheDocument()
+beforeEach(() => {
+  command = vi.spyOn(api, 'commandDaikin').mockRejectedValue(new Error('unexpected command in test'))
+  vi.spyOn(api, 'daikin').mockResolvedValue({ status: 'connected', lastSuccess: null, manage: false, writes: true, devices: [], unassigned: [] })
+})
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+  localStorage.clear()
 })
 
-it('blocks stale and uncertain writes while showing desired state separately', () => {
-  view({ ...device, quality: 'stale', command: {
-    id: 'audit', operation: 'temperature', value: '20', status: 'uncertain', updatedAt: device.observedAt,
-  } }, true)
-  expect(screen.getByRole('button', { name: 'Raise target temperature' })).toBeDisabled()
-  expect(screen.getByText('16 °C')).toBeInTheDocument()
-  expect(screen.getByText(/Outcome uncertain.*20/)).toBeInTheDocument()
-})
-
-it('shows hydronic temperatures and monitoring only even when AC writes are enabled', () => {
-  view({ ...device, equipment: 'heatPump', water: {
-    leaving: 41, target: 38, targetRange: { min: 25, max: 55, step: 1 }, controlMode: 'leavingWaterTemperature',
-    setpointMode: 'fixed', warning: false, emergency: true, providerUnit: 'C', targetAdvertisedWritable: true,
-  } }, true)
-  expect(screen.getByText('41 °C')).toBeInTheDocument()
-  expect(screen.getByText('38 °C')).toBeInTheDocument()
-  expect(screen.getByText('Active')).toBeInTheDocument()
-  expect(screen.queryByText('Indoor temperature')).not.toBeInTheDocument()
-  expect(screen.queryByRole('button', { name: 'Off' })).not.toBeInTheDocument()
-})
-
-it('permits independent controls while an accepted power command awaits confirmation', () => {
-  const power = { id: 'power', operation: 'power', value: 'off', status: 'awaitingConfirmation', updatedAt: device.observedAt }
-  view({ ...device, command: power, openCommands: [power] }, true)
-  expect(screen.getByRole('button', { name: 'Off' })).toBeDisabled()
-  expect(screen.getByRole('button', { name: 'Raise target temperature' })).toBeEnabled()
-  expect(screen.getByText(/Awaiting confirmation.*Power off/)).toBeInTheDocument()
-})
-
-it('blocks all writes if an earlier command on the device remains uncertain', () => {
-  const old = { id: 'old', operation: 'power', value: 'off', status: 'uncertain', updatedAt: device.observedAt }
-  const last = { id: 'last', operation: 'mode', value: 'heating', status: 'confirmed', updatedAt: device.observedAt }
-  view({ ...device, command: last, openCommands: [old] }, true)
-  expect(screen.getByRole('button', { name: 'Cooling' })).toBeDisabled()
-  expect(screen.getByRole('button', { name: 'Raise target temperature' })).toBeDisabled()
-})
-
-it.each([['dx23', 30], ['dx4', 31]] as const)('uses the %s heating limit and advertised increment', (model, max) => {
-  view({ ...device, model, target: max - 0.5,
-    controls: { ...device.controls, temperature: { min: 10, max, step: 0.5 } } }, true)
-  expect(screen.getByText(new RegExp(`Target controls .*10–${max} °C .*0.5 °C step`))).toBeInTheDocument()
-  const raise = screen.getByRole('button', { name: 'Raise target temperature' })
-  expect(raise).toBeEnabled()
-  fireEvent.click(raise)
-  expect(screen.getByText(`Requested target ${max} °C`)).toBeInTheDocument()
-  expect(raise).toBeDisabled()
-  expect(screen.getByRole('button', { name: 'Lower target temperature' })).toBeEnabled()
-  expect(screen.getByRole('button', { name: 'Apply target' })).toBeEnabled()
-})
-
-it('coalesces target edits until Apply and submits only once while awaiting readback', async () => {
-  const command = vi.spyOn(api, 'commandDaikin').mockResolvedValue({
-    id: 'fixture-command', operation: 'temperature', value: '17', status: 'uncertain', updatedAt: device.observedAt,
+describe('card header and power', () => {
+  it('shows one power toggle that reflects the reported state', () => {
+    const { rerender } = view(device)
+    expect(power()).toHaveAttribute('aria-pressed', 'true')
+    expect(power()).toHaveAttribute('title', 'Изключи')
+    expect(screen.queryByRole('button', { name: 'On' })).not.toBeInTheDocument()
+    rerender(wrap(<DaikinDeviceCard device={{ ...device, power: 'off' }} property={property} writes />))
+    expect(power()).toHaveAttribute('aria-pressed', 'false')
+    expect(power()).toHaveAttribute('title', 'Включи')
+    expect(screen.getByRole('heading', { name: 'Upstairs' }).closest('.daikin-card')).toHaveAttribute('data-power', 'off')
+    expect(screen.getByText('18 °C')).toBeInTheDocument()
   })
-  try {
-    view(device, true)
-    expect(screen.getByRole('button', { name: 'Lower target temperature' })).toBeDisabled()
-    const raise = screen.getByRole('button', { name: 'Raise target temperature' })
-    fireEvent.click(raise)
-    fireEvent.click(raise)
-    expect(screen.getByText('Requested target 17 °C')).toBeInTheDocument()
+
+  it('sends the explicit opposite state, shows a spinner and locks only while it is in flight', async () => {
+    let resolve!: (value: DaikinOutcome) => void
+    command.mockImplementation(() => new Promise(done => { resolve = done }))
+    view(device)
+    fireEvent.click(power())
+    fireEvent.click(power())
+    await waitFor(() => expect(command).toHaveBeenCalledExactlyOnceWith(1, 'fixture', 'power', 'off', undefined))
+    await waitFor(() => expect(power()).toHaveAttribute('aria-busy', 'true'))
+    expect(power()).toBeDisabled()
+    expect(power().querySelector('.daikin-spinner')).toBeInTheDocument()
+    await act(async () => resolve(outcome({ id: 'p1' })))
+    expect(await screen.findByText('Чака потвърждение: изкл.')).toBeInTheDocument()
+    expect(power()).toBeDisabled()
+    // An accepted power command leaves the independent controls usable.
+    expect(raise()).toBeEnabled()
+  })
+
+  it('uses a status dot with the model and last data time instead of status text', () => {
+    view({ ...device, quality: 'stale' })
+    const dot = screen.getByRole('img', { name: /Остарели данни · dx4 · Последни данни: / })
+    expect(dot).toHaveAttribute('data-tone', 'stale')
+    expect(screen.queryByText(/Online · Fresh/)).not.toBeInTheDocument()
+    expect(statusTone({ connectivity: 'online', quality: 'fresh' })).toBe('ok')
+    expect(statusTone({ connectivity: 'offline', quality: 'fresh' })).toBe('offline')
+    expect(statusTone({ connectivity: 'unknown', quality: 'fresh' })).toBe('stale')
+  })
+
+  it('shows a lock instead of the old write banner and keeps every control disabled in read-only mode', () => {
+    view(device, false)
+    expect(screen.getByRole('img', { name: /Само наблюдение: ръчният запис е изключен/ })).toBeInTheDocument()
+    expect(screen.queryByText(/Manual writes enabled/)).not.toBeInTheDocument()
+    expect(power()).toBeDisabled()
+    expect(raise()).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Режим: Отопление' })).toBeDisabled()
+  })
+
+  it('shows no write notice when writes are enabled', () => {
+    view(device)
+    expect(screen.queryByRole('img', { name: /Само наблюдение/ })).not.toBeInTheDocument()
+    expect(screen.queryByText(/reachability/)).not.toBeInTheDocument()
+  })
+})
+
+describe('target stepper', () => {
+  it('stages within min/max, describes the range, and sends only on ✓', async () => {
+    command.mockResolvedValue(outcome({ id: 't1', operation: 'temperature', value: '17', status: 'uncertain' }))
+    view(device)
+    expect(target()).toHaveTextContent('16.0 °C')
+    expect(screen.getByRole('group', { name: 'Целева температура' })).toHaveAccessibleDescription('Диапазон 16 °C–24 °C, стъпка 0.5 °C')
+    expect(screen.queryByText(/Target controls/)).not.toBeInTheDocument()
+    expect(lower()).toBeDisabled()
+    expect(screen.queryByRole('button', { name: /Приложи/ })).not.toBeInTheDocument()
+    fireEvent.click(raise())
+    fireEvent.click(raise())
+    expect(target()).toHaveTextContent('17.0 °C')
     expect(command).not.toHaveBeenCalled()
-    const apply = screen.getByRole('button', { name: 'Apply target' })
+    const apply = screen.getByRole('button', { name: 'Приложи 17.0 °C' })
     fireEvent.click(apply)
     fireEvent.click(apply)
-    await waitFor(() => expect(command).toHaveBeenCalledWith(1, device.id, 'temperature', '17', 'heating'))
+    await waitFor(() => expect(command).toHaveBeenCalledWith(1, 'fixture', 'temperature', '17', 'heating'))
     expect(command).toHaveBeenCalledTimes(1)
-    expect(await screen.findByText(/Outcome uncertain.*17/)).toBeInTheDocument()
-    expect(screen.getByText('16 °C')).toBeInTheDocument()
-  } finally {
-    command.mockRestore()
-  }
+    expect(await screen.findByText(/Неясен резултат: 17.0 °C/)).toBeInTheDocument()
+    expect(target()).toHaveTextContent('16.0 °C')
+  })
+
+  it('cancels a staged value with ✕ without sending', () => {
+    view(device)
+    fireEvent.click(raise())
+    fireEvent.click(screen.getByRole('button', { name: 'Откажи промяната' }))
+    expect(target()).toHaveTextContent('16.0 °C')
+    expect(screen.queryByRole('button', { name: /Приложи/ })).not.toBeInTheDocument()
+    expect(command).not.toHaveBeenCalled()
+  })
+
+  it.each([['dx23', 30], ['dx4', 31]] as const)('stops at the %s heating limit from capabilities', (model, max) => {
+    view({ ...device, model, target: max - 0.5, controls: { ...device.controls, temperature: { min: 10, max, step: 0.5 } } })
+    expect(raise()).toBeEnabled()
+    fireEvent.click(raise())
+    expect(target()).toHaveTextContent(`${max}.0 °C`)
+    expect(raise()).toBeDisabled()
+    expect(lower()).toBeEnabled()
+    expect(screen.getByRole('button', { name: `Приложи ${max}.0 °C` })).toBeEnabled()
+  })
+
+  it('shows the target without buttons when the mode has no writable range', () => {
+    view({ ...device, controls: { ...device.controls, temperature: null } })
+    expect(target()).toHaveTextContent('16.0 °C')
+    expect(screen.queryByRole('button', { name: 'Увеличи целевата температура' })).not.toBeInTheDocument()
+  })
+})
+
+describe('mode and fan menus', () => {
+  it('lists only advertised modes and sends nothing until a different mode is chosen', async () => {
+    command.mockResolvedValue(outcome({ id: 'm1', operation: 'mode', value: 'cooling' }))
+    view(device)
+    const trigger = screen.getByRole('button', { name: 'Режим: Отопление' })
+    fireEvent.click(trigger)
+    const menu = screen.getByRole('menu', { name: 'Режим' })
+    expect(within(menu).getAllByRole('menuitemradio').map(item => item.textContent)).toEqual(['Отопление', 'Охлаждане'])
+    expect(within(menu).getByRole('menuitemradio', { name: 'Отопление' })).toHaveAttribute('aria-checked', 'true')
+    expect(within(menu).getByRole('menuitemradio', { name: 'Отопление' })).toHaveFocus()
+    expect(command).not.toHaveBeenCalled()
+    fireEvent.keyDown(menu, { key: 'ArrowDown' })
+    expect(within(menu).getByRole('menuitemradio', { name: 'Охлаждане' })).toHaveFocus()
+    fireEvent.keyDown(menu, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    expect(trigger).toHaveFocus()
+    expect(command).not.toHaveBeenCalled()
+
+    fireEvent.click(trigger)
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Отопление' }))
+    expect(command).not.toHaveBeenCalled()
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' })
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Охлаждане' }))
+    await waitFor(() => expect(command).toHaveBeenCalledExactlyOnceWith(1, 'fixture', 'mode', 'cooling', undefined))
+  })
+
+  it('offers advertised fixed speeds in fixed mode and sends the chosen one with the reviewed mode', async () => {
+    command.mockResolvedValue(outcome({ id: 'f1', operation: 'fan', value: '4' }))
+    view({ ...device, fanMode: 'fixed', fan: 2, controls: { ...device.controls, fan: { min: 1, max: 5, step: 1 } } })
+    const trigger = screen.getByRole('button', { name: 'Вентилатор: Фиксирана 2' })
+    expect(screen.queryByRole('spinbutton')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Set fixed fan speed/)).not.toBeInTheDocument()
+    fireEvent.click(trigger)
+    const items = within(screen.getByRole('menu', { name: 'Вентилатор' })).getAllByRole('menuitemradio')
+    expect(items.map(item => item.textContent)).toEqual(['Фиксирана 1', 'Фиксирана 2', 'Фиксирана 3', 'Фиксирана 4', 'Фиксирана 5'])
+    expect(items[1]).toHaveAttribute('aria-checked', 'true')
+    expect(items[3].querySelectorAll('[data-filled]')).toHaveLength(4)
+    expect(command).not.toHaveBeenCalled()
+    fireEvent.click(items[3])
+    await waitFor(() => expect(command).toHaveBeenCalledExactlyOnceWith(1, 'fixture', 'fan', '4', 'heating'))
+  })
+
+  it('shows Quiet as a label without a menu, because no command can change the fan mode', () => {
+    view({ ...device, name: 'Bedroom', fanMode: 'quiet', fan: null })
+    expect(screen.queryByRole('button', { name: /Вентилатор/ })).not.toBeInTheDocument()
+    const label = screen.getByText('Тихо').closest('.daikin-static')!
+    expect(label).toHaveTextContent('Вентилатор: Тихо')
+    expect(label).toHaveAttribute('title', expect.stringContaining('Авто и Тихо се сменят от приложението ONECTA'))
+    expect(fanCurrent({ fanMode: 'auto', fan: null, controls: device.controls })).toMatchObject({ label: 'Авто', kind: 'auto' })
+    expect(fanChoices(null)).toEqual([])
+  })
+
+  it('blocks every write while an earlier command is uncertain', () => {
+    view({ ...device, command: outcome({ id: 'last', operation: 'mode', value: 'heating', status: 'confirmed' }),
+      openCommands: [outcome({ id: 'old', status: 'uncertain' })] })
+    expect(screen.getByRole('button', { name: 'Режим: Отопление' })).toBeDisabled()
+    expect(raise()).toBeDisabled()
+    expect(power()).toBeDisabled()
+    expect(screen.getByText(/Неясен резултат: изкл\./)).toBeInTheDocument()
+  })
+
+  it('keeps temperature locked while a mode change awaits confirmation', () => {
+    const mode = outcome({ id: 'm', operation: 'mode', value: 'cooling' })
+    view({ ...device, command: mode, openCommands: [mode] })
+    expect(raise()).toBeDisabled()
+    expect(power()).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Режим: Отопление' })).toHaveAttribute('aria-busy', 'true')
+  })
+})
+
+describe('command feedback', () => {
+  it('shows a short error with “Опитай пак” and retries the same command', async () => {
+    command.mockRejectedValueOnce(new ApiError(409, 'modeChanged')).mockResolvedValueOnce(outcome({ id: 'p2' }))
+    view(device)
+    fireEvent.click(power())
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Режимът се промени. Прегледай и опитай пак.')
+    expect(alert).toHaveAttribute('title', expect.stringContaining('modeChanged'))
+    fireEvent.click(within(alert).getByRole('button', { name: 'Опитай пак' }))
+    await waitFor(() => expect(command).toHaveBeenCalledTimes(2))
+    expect(command).toHaveBeenLastCalledWith(1, 'fixture', 'power', 'off', undefined)
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+  })
+
+  it('shows a rejected outcome with retry and lets it be dismissed', () => {
+    view({ ...device, command: outcome({ id: 'bad', operation: 'temperature', value: '20', status: 'failed' }) })
+    const alert = screen.getByRole('alert')
+    expect(alert).toHaveTextContent('ONECTA отказа командата.')
+    expect(within(alert).getByRole('button', { name: 'Опитай пак' })).toBeEnabled()
+    fireEvent.click(within(alert).getByRole('button', { name: 'Скрий съобщението' }))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('flashes a confirmation briefly instead of keeping the confirmed text on the card', () => {
+    vi.useFakeTimers()
+    const waiting = outcome({ id: 'c1', operation: 'temperature', value: '17' })
+    const { rerender } = view({ ...device, command: waiting, openCommands: [waiting] })
+    expect(screen.getByText('Чака потвърждение: 17.0 °C')).toBeInTheDocument()
+    rerender(wrap(<DaikinDeviceCard device={{ ...device, target: 17, command: { ...waiting, status: 'confirmed' }, openCommands: [] }}
+      property={property} writes />))
+    expect(screen.getByText('Потвърдено')).toBeInTheDocument()
+    act(() => { vi.advanceTimersByTime(4000) })
+    expect(screen.queryByText('Потвърдено')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Device state confirmed/)).not.toBeInTheDocument()
+  })
+
+  it('does not flash an old confirmation on first render', () => {
+    view({ ...device, command: outcome({ status: 'confirmed' }) })
+    expect(screen.queryByText('Потвърдено')).not.toBeInTheDocument()
+  })
+})
+
+describe('heat pump', () => {
+  const heatPump: DaikinDevice = { ...device, name: 'Altherma', equipment: 'heatPump', fanMode: 'auto',
+    controls: { power: [], modes: [], temperature: null, fan: null },
+    water: { leaving: 41, target: 38, targetRange: { min: 25, max: 55, step: 1 }, controlMode: 'leavingWaterTemperature',
+      setpointMode: 'fixed', warning: false, emergency: true, providerUnit: 'C', targetAdvertisedWritable: true } }
+
+  it('is a monitoring-only card without any controls, even when AC writes are enabled', () => {
+    const { container } = view(heatPump, true)
+    const card = container.querySelector('.daikin-heatpump') as HTMLElement
+    expect(within(card).getByText('Само наблюдение')).toBeInTheDocument()
+    expect(within(card).getByText('41 °C')).toBeInTheDocument()
+    expect(within(card).getByText('38 °C')).toBeInTheDocument()
+    expect(within(card).getByText('Предупреждение: OK')).toHaveAttribute('data-tone', 'ok')
+    expect(within(card).getByText('Авария: активна')).toHaveAttribute('data-tone', 'alarm')
+    expect(within(card).getAllByRole('button').map(button => button.textContent)).toEqual(['Show water history'])
+    expect(within(card).queryByRole('group', { name: 'Целева температура' })).not.toBeInTheDocument()
+    expect(within(card).getByText('Управление на отоплението').closest('details')).not.toHaveAttribute('open')
+  })
+})
+
+describe('page', () => {
+  const units = [
+    { ...device, id: 'a', name: 'Living', indoor: 20 },
+    { ...device, id: 'b', name: 'Bedroom', power: 'off', indoor: 17, fanMode: 'quiet' },
+    { ...device, id: 'c', name: 'Altherma', equipment: 'heatPump' as const, indoor: null, power: 'on' },
+  ]
+
+  it('summarizes air conditioners only', () => {
+    const summary = daikinSummary(units)!
+    expect(summary).toEqual({ on: 1, total: 2, average: 18.5 })
+    expect(summaryText(summary)).toBe('1 от 2 включени · средно вътре 18.5 °C')
+    expect(daikinSummary([])).toBeNull()
+  })
+
+  it('shows the summary and a stored Compact | Detailed toggle that opens every card’s details', async () => {
+    vi.mocked(api.daikin).mockResolvedValue({ status: 'connected', lastSuccess: '2026-11-21T12:00:00Z', manage: false, writes: true,
+      devices: units, unassigned: [] })
+    vi.spyOn(api, 'devicePreferences').mockResolvedValue({ order: {}, hidden: [] })
+    const { unmount } = render(wrap(<MemoryRouter><DaikinPanel property={property} /></MemoryRouter>))
+    expect(await screen.findByText('1 от 2 включени · средно вътре 18.5 °C')).toBeInTheDocument()
+    expect(screen.getByText(/Last synchronized/)).toBeInTheDocument()
+    const toggle = screen.getByRole('group', { name: 'Изглед на картите' })
+    expect(within(toggle).getByRole('button', { name: 'Компактно' })).toHaveAttribute('aria-pressed', 'true')
+    const details = () => Array.from(document.querySelectorAll('details.daikin-details'))
+    expect(details()).toHaveLength(3)
+    expect(details().every(item => !item.hasAttribute('open'))).toBe(true)
+    fireEvent.click(within(toggle).getByRole('button', { name: 'Подробно' }))
+    expect(details().every(item => item.hasAttribute('open'))).toBe(true)
+    expect(localStorage.getItem(daikinViewKey)).toBe('detailed')
+    unmount()
+    render(wrap(<MemoryRouter><DaikinPanel property={property} /></MemoryRouter>))
+    expect(await screen.findByRole('button', { name: 'Подробно' })).toHaveAttribute('aria-pressed', 'true')
+    expect(document.querySelector('.daikin-grid')).toBeInTheDocument()
+    expect(command).not.toHaveBeenCalled()
+  })
 })

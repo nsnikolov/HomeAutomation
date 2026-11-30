@@ -72,3 +72,4 @@ This index lists substantial Codex development prompts in sequence. Each linked 
 68. 2026-11-27 · [HomeAutomation — Growatt Availability, PV Generation, Device Search and Solar Installation Aggregation Fixes](0068-growatt-availability-pv-search-solar-summary.md)
 69. 2026-11-27 · [Нов изглед „Поток“ (Power flow) за страницата Live Growatt](0069-growatt-power-flow-view.md)
 70. 2026-11-29 · [Икони на стойностите в таблото (Dashboard)](0070-dashboard-tile-icons.md)
+71. 2026-11-29 · [Нов, по-компактен дизайн на страницата Daikin ONECTA](0071-compact-daikin-page.md)

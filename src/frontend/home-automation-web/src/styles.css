@@ -536,3 +536,96 @@ h3 { font-size: .98rem; font-weight: 650; }
   .flow-line[data-axis="h"] .flow-value { bottom: auto; left: calc(50% + 16px); }
   .flow-inverter-numbers { grid-template-columns: 1fr; }
 }
+
+/* Daikin ONECTA page: compact climate cards. Colours come from the root and tone tokens. */
+:root {
+  --status-ok: #0b705d; --status-stale: #b7791f; --status-offline: #b42318;
+  --chip-ok-bg: #dcf4ea; --chip-ok-fg: #0f5e4a; --chip-warn-bg: #fff1d5; --chip-warn-fg: #7a4507;
+  --chip-alarm-bg: #fde8e6; --chip-alarm-fg: #9b1c13; --chip-info-bg: #eef1f5; --chip-info-fg: #3d4d61;
+}
+.daikin-summary { color: var(--card-foreground) !important; font-weight: 650; }
+.daikin-toolbar { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 9px 16px; margin-bottom: 18px; }
+.daikin-toolbar .filters { margin-bottom: 0; }
+.device-grid.daikin-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); }
+.daikin-card { display: flex; flex-direction: column; gap: 10px; }
+.daikin-card-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.daikin-device-icon { display: grid; place-items: center; flex: none; width: 34px; height: 34px; border-radius: 9px;
+  background: var(--tone-grid-bg); color: var(--tone-grid-fg); }
+.daikin-heatpump .daikin-device-icon { background: var(--tone-water-bg); color: var(--tone-water-fg); }
+.daikin-name { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 1rem; }
+.daikin-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--status-stale); box-shadow: 0 0 0 2px #fff, 0 0 0 3px #d6dde4; }
+.daikin-dot[data-tone="ok"] { background: var(--status-ok); }
+.daikin-dot[data-tone="offline"] { background: var(--status-offline); }
+.daikin-head-end { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; flex: none; }
+.daikin-lock { display: grid; place-items: center; width: 28px; height: 28px; color: var(--muted); }
+.daikin-power { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%;
+  border: 2px solid #b9c6d1; background: #fff; color: #5b6878; }
+.daikin-power[aria-pressed="true"] { border-color: #126955; background: #126955; color: #fff; }
+.daikin-power:hover:not(:disabled) { border-color: #126955; }
+.daikin-power[aria-pressed="true"]:hover:not(:disabled) { background: #0b5645; }
+.daikin-power:disabled { opacity: .55; cursor: not-allowed; }
+.daikin-power[aria-busy="true"] { opacity: 1; cursor: progress; }
+/* An air conditioner that is off: desaturated icons and controls; temperatures stay legible. */
+.daikin-card[data-power="off"] .daikin-device-icon, .daikin-card[data-power="off"] .monitor-tile-icon,
+.daikin-card[data-power="off"] .daikin-menus { filter: grayscale(.85); }
+.daikin-card[data-power="off"] .daikin-big { color: #45505d; }
+.daikin-values { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; }
+.daikin-reading { display: flex; align-items: center; gap: 8px; }
+.daikin-reading small { display: block; color: var(--muted); font-size: .74rem; }
+.daikin-big { display: block; font-size: 1.6rem; line-height: 1.1; font-weight: 680; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+.daikin-control { display: grid; gap: 4px; min-width: 0; }
+.daikin-stepper { display: inline-flex; align-items: center; gap: 4px; }
+.daikin-step { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 8px; border: 1px solid #cbd8e1; background: #fff; color: #24394c; }
+.daikin-step:hover:not(:disabled) { background: #eff4f7; }
+.daikin-step:disabled { opacity: .45; cursor: not-allowed; }
+.daikin-target { min-width: 4.6em; text-align: center; font-weight: 680; font-size: 1.02rem; font-variant-numeric: tabular-nums; }
+.daikin-target[data-staged] { color: #126955; text-decoration: underline dotted; text-underline-offset: 4px; }
+.daikin-stage-actions { display: inline-flex; gap: 4px; visibility: hidden; }
+.daikin-stage-actions[data-visible] { visibility: visible; }
+.daikin-apply:not(:disabled) { border-color: #126955; background: #126955; color: #fff; }
+.daikin-apply:hover:not(:disabled) { background: #0b5645; }
+.daikin-ambient { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--muted); font-size: .82rem; }
+.daikin-ambient span { display: inline-flex; align-items: center; gap: 5px; }
+.daikin-menus { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; }
+.daikin-menu { position: relative; }
+.daikin-menu-trigger, .daikin-static { display: inline-flex; align-items: center; gap: 7px; min-height: 40px; padding: 0 11px;
+  border-radius: 8px; font-size: .86rem; font-weight: 650; color: #24394c; }
+.daikin-menu-trigger { border: 1px solid #cbd8e1; background: #fff; }
+.daikin-menu-trigger:hover:not(:disabled), .daikin-menu-trigger[aria-expanded="true"] { background: #eff4f7; }
+.daikin-menu-trigger:disabled { opacity: .6; cursor: not-allowed; }
+.daikin-menu-trigger[aria-busy="true"] { opacity: 1; cursor: progress; }
+.daikin-static { border: 1px dashed #cbd8e1; background: #f7f9fb; cursor: help; }
+.daikin-menu-list { position: absolute; left: 0; z-index: 40; min-width: 190px; margin: 4px 0 0; padding: 4px; list-style: none;
+  border: 1px solid var(--border); border-radius: 10px; background: #fff; box-shadow: 0 8px 24px rgb(25 37 54 / .14); }
+.daikin-menu-list button { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 40px; padding: 0 10px; border-radius: 6px;
+  text-align: left; font-size: .86rem; color: #24394c; }
+.daikin-menu-list button:hover, .daikin-menu-list button:focus-visible { background: #eef3f7; }
+.daikin-menu-list button[aria-checked="true"] { font-weight: 700; color: #0f5e4a; }
+.daikin-menu-check { margin-left: auto; }
+.daikin-fan-auto, .daikin-fan-fixed { position: relative; display: inline-flex; align-items: center; gap: 2px; }
+.daikin-fan-auto b { position: absolute; right: -5px; bottom: -4px; padding: 0 2px; border-radius: 3px; background: #fff;
+  font-size: .62rem; line-height: 1.1; font-weight: 800; }
+.daikin-feedback { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: .78rem; line-height: 1.3; color: var(--muted); }
+.daikin-feedback[data-kind="success"] { color: #0f5e4a; font-weight: 650; }
+.daikin-feedback[data-kind="uncertain"] { color: var(--chip-warn-fg); }
+.daikin-feedback[data-kind="error"] { color: var(--chip-alarm-fg); }
+.daikin-feedback[data-kind="error"] > span { flex: 1 1 100%; }
+.daikin-retry, .daikin-dismiss { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; padding: 0 8px; border-radius: 6px;
+  border: 1px solid #e3b9b4; background: #fff; color: var(--chip-alarm-fg); font-weight: 650; }
+.daikin-dismiss { border-color: transparent; padding: 0 6px; }
+.daikin-retry:disabled { opacity: .55; cursor: not-allowed; }
+.daikin-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.daikin-chip { display: inline-flex; align-items: center; gap: 5px; align-self: flex-start; padding: 3px 9px; border-radius: 30px;
+  font-size: .76rem; font-weight: 650; white-space: nowrap; background: var(--chip-info-bg); color: var(--chip-info-fg); }
+.daikin-chip[data-tone="ok"] { background: var(--chip-ok-bg); color: var(--chip-ok-fg); }
+.daikin-chip[data-tone="warn"] { background: var(--chip-warn-bg); color: var(--chip-warn-fg); }
+.daikin-chip[data-tone="alarm"] { background: var(--chip-alarm-bg); color: var(--chip-alarm-fg); }
+.daikin-history-toggle { align-self: flex-start; }
+/* Details sit at the bottom so cards in one row line up. */
+.daikin-details { margin-top: auto; border-top: 1px solid #e8edf1; padding-top: 6px; font-size: .8rem; }
+.daikin-details summary { display: flex; align-items: center; min-height: 32px; cursor: pointer; color: #30485d; font-weight: 650; }
+.daikin-details .device-readings { margin-top: 2px; }
+.daikin-history { margin: 6px 0 0; padding-left: 18px; color: var(--muted); }
+.daikin-spinner { animation: daikin-spin 1s linear infinite; }
+@keyframes daikin-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .daikin-spinner { animation-duration: 3s; } }
