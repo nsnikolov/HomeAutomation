@@ -393,7 +393,7 @@ public sealed class EwelinkSocketTests
         Assert.Empty(EwelinkMapping.MergeEvent(snapshot, power.RootElement, time).Samples);
         Assert.Empty(EwelinkMapping.MergeEvent(snapshot, power.RootElement, time.AddSeconds(-1)).Samples);
         Assert.Equal("relayUnavailable", Assert.Throws<EwelinkFailure>(() =>
-            EwelinkService.CheckRelayCommand(snapshot, true, true, time, TimeSpan.FromMinutes(15))).Status);
+            EwelinkService.CheckRelayCommand(snapshot, true, true, true, time, TimeSpan.FromMinutes(15))).Status);
         Assert.Null(EwelinkMapping.Merge(meter with { SeenAt = time.AddMinutes(5), RelayAt = time.AddMinutes(5) }, snapshot).SocketRelay);
     }
 

@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router'
-import { AirVent, Check, Eye, Lock, Minus, Plus, Power, RotateCcw, ThermometerSun, Droplet, X } from 'lucide-react'
+import { AirVent, Check, Lock, Minus, Plus, Power, ThermometerSun, Droplet, X } from 'lucide-react'
 import { api, ApiError } from '../shared/api'
 import { ActionMenu } from '../shared/ActionMenu'
 import { ConfirmDialog } from '../shared/ConfirmDialog'
@@ -12,12 +12,13 @@ import { AssignHere } from './AssignHere'
 import { HistoryChart } from './Energy'
 import { DeviceCardOrder, useDevicePreferences } from './DeviceCardOrder'
 import { TileIcon } from './TileIcon'
+import { CardHead, CardViewToggle, ControlFeedback, Details, ReadOnlyChip, StatusDot, useCardView, type Feedback } from './cards/CardParts'
 import { ChoiceMenu } from './daikin/ChoiceMenu'
 import { FanIcon, HeatPumpGlyph, ModeIcon, Spinner } from './daikin/icons'
 import {
   commandErrors, daikinSummary, daikinViewKey, decimalsOf, fanChoices, fanCurrent, fanOperation, formatTemperature, formatValue,
-  genericCommandError, latestByOperation, modeLabel, operationLabels, outcomeLabels, rangeAllows, statusLabels, statusTone,
-  successStatuses, summaryText, waitingStatuses, type DaikinView,
+  genericCommandError, latestByOperation, modeLabel, operationLabels, outcomeLabels, rangeAllows, statusTone,
+  successStatuses, summaryText, waitingStatuses,
 } from './daikin/model'
 
 const statusText: Record<string, string> = {
@@ -39,10 +40,6 @@ const waterCurves = [
 
 const lockReason = 'Само наблюдение: ръчният запис е изключен или акаунтът няма права за управление.'
 const successMs = 4000
-
-function storedView(): DaikinView {
-  try { return localStorage.getItem(daikinViewKey) === 'detailed' ? 'detailed' : 'compact' } catch { return 'compact' }
-}
 
 export function DaikinPanel({ property }: { property: Property }) {
   const preferences = useDevicePreferences(property.id, 'daikin')
@@ -68,12 +65,8 @@ export function DaikinPanel({ property }: { property: Property }) {
     onSettled: () => cache.invalidateQueries({ queryKey: key }),
   })
   const [confirming, setConfirming] = useState<'reconnect' | 'disconnect' | null>(null)
-  const [view, setView] = useState(storedView)
+  const [view, changeView] = useCardView(daikinViewKey)
   const summary = state ? daikinSummary(state.devices) : null
-  function changeView(next: DaikinView) {
-    setView(next)
-    try { localStorage.setItem(daikinViewKey, next) } catch { /* the choice still applies to this visit */ }
-  }
 
   return <section aria-label="Daikin ONECTA">
     <div className="page-heading"><h1>Daikin ONECTA</h1>
@@ -82,10 +75,7 @@ export function DaikinPanel({ property }: { property: Property }) {
       {state?.lastSuccess && <p>Last synchronized {formatMoment(state.lastSuccess, property.timeZone)}</p>}
     </div>
     <div className="daikin-toolbar">
-      {!!(state?.devices.length) && <div className="monitor-view-toggle" role="group" aria-label="Изглед на картите">
-        {([['compact', 'Компактно'], ['detailed', 'Подробно']] as const).map(([value, label]) =>
-          <button key={value} type="button" aria-pressed={view === value} onClick={() => changeView(value)}>{label}</button>)}
-      </div>}
+      {!!(state?.devices.length) && <CardViewToggle view={view} onChange={changeView} />}
       {state?.manage && <div className="filters">
         {params.get('onecta') === 'finish' && <Button onClick={() => action.mutate('complete')} disabled={action.isPending}>Finish connecting</Button>}
         {state.status === 'disconnected'
@@ -138,48 +128,12 @@ export function DaikinDeviceCard({ device, property, writes, detailed = false }:
     : <AirConditionerCard device={device} property={property} writes={writes} detailed={detailed} />
 }
 
-function lastData(at: string, timeZone: string) {
-  const date = new Date(at)
-  if (Number.isNaN(date.getTime())) return '—'
-  const day = (value: Date) => new Intl.DateTimeFormat('en-CA', { timeZone, dateStyle: 'short' }).format(value)
-  const time = new Intl.DateTimeFormat('bg-BG', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(date)
-  return day(date) === day(new Date()) ? time
-    : `${new Intl.DateTimeFormat('bg-BG', { timeZone, day: '2-digit', month: '2-digit' }).format(date)} ${time}`
-}
-
-function StatusDot({ device, timeZone }: { device: DaikinDevice; timeZone: string }) {
-  const tone = statusTone(device)
-  const text = [statusLabels[tone], device.model || null, `Последни данни: ${lastData(device.observedAt, timeZone)}`].filter(Boolean).join(' · ')
-  return <span className="daikin-dot" data-tone={tone} role="img" aria-label={text} title={text} />
-}
-
-function CardHead({ icon, device, timeZone, children }: { icon: ReactNode; device: DaikinDevice; timeZone: string; children?: ReactNode }) {
-  return <header className="daikin-card-head">
-    <span className="daikin-device-icon" aria-hidden>{icon}</span>
-    <h2 className="daikin-name" title={device.name}>{device.name}</h2>
-    <StatusDot device={device} timeZone={timeZone} />
-    <span className="daikin-head-end">{children}</span>
-  </header>
-}
-
 function OutdoorLine({ device }: { device: DaikinDevice }) {
   if (device.outdoor === null && device.humidity === null) return null
   return <p className="daikin-ambient">
     {device.outdoor !== null && <span><ThermometerSun size={15} aria-hidden /> навън {formatTemperature(device.outdoor)}</span>}
     {device.humidity !== null && <span><Droplet size={15} aria-hidden /> влажност {device.humidity}%</span>}
   </p>
-}
-
-function ReadOnlyChip() {
-  return <span className="daikin-chip" data-tone="info"><Eye size={14} aria-hidden />Само наблюдение</span>
-}
-
-function Details({ open, rows, children }: { open: boolean; rows: [string, ReactNode][]; children?: ReactNode }) {
-  return <details className="daikin-details" open={open}>
-    <summary>Детайли</summary>
-    <dl className="device-readings">{rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-    {children}
-  </details>
 }
 
 function sourceRows(device: DaikinDevice, timeZone: string): [string, ReactNode][] {
@@ -189,25 +143,6 @@ function sourceRows(device: DaikinDevice, timeZone: string): [string, ReactNode]
     ...(device.sourceAt && device.providerReceivedAt
       ? [['Последно успешно четене', formatMoment(device.providerReceivedAt, timeZone)] as [string, ReactNode]] : []),
   ]
-}
-
-type Feedback =
-  | { kind: 'waiting' | 'uncertain'; text: string }
-  | { kind: 'success' }
-  | { kind: 'error'; text: string; detail: string; key: string; retry: () => void; retryDisabled: boolean }
-
-function ControlFeedback({ feedback, dismiss }: { feedback: Feedback | null; dismiss: (key: string) => void }) {
-  if (!feedback) return null
-  if (feedback.kind === 'success') return <p className="daikin-feedback" data-kind="success" role="status">
-    <Check size={14} aria-hidden />Потвърдено</p>
-  if (feedback.kind !== 'error') return <p className="daikin-feedback" data-kind={feedback.kind} role="status">{feedback.text}</p>
-  return <div className="daikin-feedback" data-kind="error" role="alert" title={feedback.detail}>
-    <span>{feedback.text}</span>
-    <button type="button" className="daikin-retry" disabled={feedback.retryDisabled} onClick={feedback.retry}>
-      <RotateCcw size={14} aria-hidden />Опитай пак</button>
-    <button type="button" className="daikin-dismiss" aria-label="Скрий съобщението" onClick={() => dismiss(feedback.key)}>
-      <X size={14} aria-hidden /></button>
-  </div>
 }
 
 /** Operations whose own command reached a confirmed state while this card was open; each shows a check for a few seconds. */
@@ -329,7 +264,8 @@ function AirConditionerCard({ device, property, writes, detailed }: {
   const modeChoices = device.controls.modes.map(value => ({ value, label: modeLabel(value), icon: <ModeIcon mode={value} /> }))
 
   return <Card className="device-card daikin-card" data-power={device.power === 'off' ? 'off' : undefined}>
-    <CardHead icon={<AirVent size={20} />} device={device} timeZone={property.timeZone}>
+    <CardHead icon={<AirVent size={20} />} name={device.name}
+      dot={<StatusDot tone={statusTone(device)} model={device.model} at={device.observedAt} timeZone={property.timeZone} />}>
       {supportedAc && !writes && <span className="daikin-lock" role="img" aria-label={lockReason} title={lockReason}>
         <Lock size={15} aria-hidden /></span>}
       {supportedAc && <button type="button" className="daikin-power" aria-label="Захранване" aria-pressed={on}
@@ -440,7 +376,8 @@ function StateChip({ label, value, problem, tone }: { label: string; value: bool
 function HeatPumpCard({ device, property, detailed }: { device: DaikinDevice; property: Property; detailed: boolean }) {
   const water = device.water
   return <Card className="device-card daikin-card daikin-heatpump">
-    <CardHead icon={<HeatPumpGlyph size={20} />} device={device} timeZone={property.timeZone} />
+    <CardHead icon={<HeatPumpGlyph size={20} />} name={device.name}
+      dot={<StatusDot tone={statusTone(device)} model={device.model} at={device.observedAt} timeZone={property.timeZone} />} />
     <ReadOnlyChip />
     {device.fault && <p className="daikin-chip" data-tone="alarm">Грешка {device.fault}</p>}
     <div className="daikin-values">

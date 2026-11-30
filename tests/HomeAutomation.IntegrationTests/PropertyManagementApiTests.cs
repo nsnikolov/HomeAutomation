@@ -44,6 +44,27 @@ public sealed class PropertyManagementApiTests(ApiTests.Host host) : IClassFixtu
     }
 
     [Fact]
+    public async Task OnlyAnOwnerChangesCommandConfirmationAndTheChangeIsKept()
+    {
+        using var owner = Client("logical-owner");
+        var off = new DeviceConfirmationRequest(false);
+        Assert.Equal(HttpStatusCode.BadRequest, (await owner.PutAsJsonAsync("/api/v1/properties/1/devices/7/confirmation", off)).StatusCode);
+        await CsrfAsync(owner);
+        Assert.Equal(HttpStatusCode.OK, (await owner.PutAsJsonAsync("/api/v1/properties/1/devices/7/confirmation", off)).StatusCode);
+        Assert.False(Fake.Confirmation[7]);
+        Assert.Contains("confirmation:1:7:False", Fake.Calls);
+        Assert.Equal(HttpStatusCode.BadRequest, (await owner.PutAsJsonAsync("/api/v1/properties/1/devices/7/confirmation",
+            new DeviceConfirmationRequest(null))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await owner.PutAsJsonAsync("/api/v1/properties/2/devices/7/confirmation", off)).StatusCode);
+
+        using var viewer = Client("viewer");
+        await CsrfAsync(viewer);
+        Assert.Equal(HttpStatusCode.Forbidden, (await viewer.PutAsJsonAsync("/api/v1/properties/1/devices/7/confirmation",
+            new DeviceConfirmationRequest(true))).StatusCode);
+        Assert.False(Fake.Confirmation[7]);
+    }
+
+    [Fact]
     public async Task MutationsNeedTheAntiforgeryTokenAndMapStoreOutcomes()
     {
         using var owner = Client("logical-owner");
@@ -74,7 +95,7 @@ public sealed class PropertyManagementApiTests(ApiTests.Host host) : IClassFixtu
         Assert.Contains("delete:1:Fixture", Fake.Calls);
     }
 
-    private sealed class Fake : IPropertyManagement
+    internal sealed class Fake : IPropertyManagement
     {
         public static readonly ConcurrentBag<string> Calls = [];
 
@@ -108,6 +129,17 @@ public sealed class PropertyManagementApiTests(ApiTests.Host host) : IClassFixtu
             Task.FromResult(ManagementResult.Done(device));
         public Task<ManagementResult> SetDeviceRoomAsync(string user, long property, long device, DeviceRoomRequest request, CancellationToken ct) =>
             Task.FromResult(ManagementResult.Done(device));
+        public static readonly ConcurrentDictionary<long, bool> Confirmation = new();
+        public Task<ManagementResult> SetDeviceConfirmationAsync(string user, long property, long device, DeviceConfirmationRequest request,
+            CancellationToken ct)
+        {
+            if (user != "logical-owner") return Task.FromResult(ManagementResult.Fail(ManagementStatus.Forbidden, "Only a property Owner can change command confirmation."));
+            if (request.RequireConfirmation is not { } required) return Task.FromResult(ManagementResult.Fail(ManagementStatus.Invalid, "Choose."));
+            Confirmation[device] = required;
+            Calls.Add($"confirmation:{property}:{device}:{required}");
+            return Task.FromResult(ManagementResult.Done(device));
+        }
+        public Task<bool> IsOwnerAsync(string user, long property, CancellationToken ct) => Task.FromResult(user == "logical-owner");
         public Task<IReadOnlyList<DeviceAuditEntry>?> DeviceAuditAsync(string user, long property, long device, CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<DeviceAuditEntry>?>([]);
         public Task<IReadOnlyList<TransferableDevice>> TransferableAsync(string user, long property, CancellationToken ct) =>

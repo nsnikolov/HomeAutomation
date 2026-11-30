@@ -58,25 +58,74 @@ public sealed class EwelinkMySqlTests
         var client = new EwelinkClient(http, options, clock, new EwelinkPace(clock), store: store);
         var service = new EwelinkService(options, client, store, gate, vault, new MonitoringReader(database, clock, new(), new()),
             new TelemetryWriter(database, clock), clock, audit);
+        // The provider-neutral device row starts at the migration default: confirmation required.
+        var inventoryKey = "ewelink:" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData("fixture-relay"u8));
+        long deviceId;
+        await using (var db = await database.OpenAsync(ct))
+            deviceId = await db.ExecuteScalarAsync<long>("""
+                INSERT INTO devices(property_id,inventory_key,name,kind,manufacturer,model) VALUES(@property,@inventoryKey,'Boiler','SmartSwitch','','PSF-X67');
+                SELECT LAST_INSERT_ID();
+                """, new { property, inventoryKey });
+        var linked = Assert.Single(await store.DevicesAsync(owner, ct));
+        Assert.Equal(deviceId, linked.DeviceId);
+        Assert.True(linked.RequireConfirmation);
+
+        // Disabled writes refuse a command whether or not it is confirmed, before any provider call.
         var blocked = await Assert.ThrowsAsync<EwelinkFailure>(() =>
-            service.CommandRelayAsync(owner, property, row.Id, new(true, false), ct));
+            service.CommandRelayAsync(owner, property, row.Id, new(true, Confirmed: true), ct));
         Assert.Equal("forbidden", blocked.Status);
         Assert.Empty(handler.Methods);
         await service.SetRelayWritesAsync(owner, property, row.Id, true, ct);
         Assert.True(Assert.Single(await store.DevicesAsync(owner, ct)).RelayWriteEnabled);
-        var result = await service.CommandRelayAsync(owner, property, row.Id, new(true, false), ct);
+
+        // Required confirmation: an unconfirmed request is refused and nothing is sent.
+        Assert.Equal("relayConfirmationRequired", (await Assert.ThrowsAsync<EwelinkFailure>(() =>
+            service.CommandRelayAsync(owner, property, row.Id, new(true), ct))).Status);
+        Assert.Empty(handler.Methods);
+        var result = await service.CommandRelayAsync(owner, property, row.Id, new(true, Confirmed: true), ct);
         Assert.Equal("confirmed", result.Status);
         Assert.False(result.Open);
         Assert.Equal(result, await audit.LatestAsync(row.Id, property, ct));
         Assert.True(Assert.Single(await store.DevicesAsync(owner, ct)).Device.Relay);
         Assert.True(Assert.Single(await store.DevicesAsync(owner, ct)).RelayWriteEnabled);
         Assert.Equal([HttpMethod.Post, HttpMethod.Get], handler.Methods);
+        await AssertAuditAsync(result.Id, true, true);
+
+        // Only an Owner turns confirmation off; the setting persists and is audited.
+        var management = new PropertyManagementStore(database, new HomeAutomation.Infrastructure.Configuration.ConfigurationVaultOptions(), clock);
+        Assert.Equal(HomeAutomation.Application.ManagementStatus.Forbidden, (await management.SetDeviceConfirmationAsync(owner, property, deviceId,
+            new(false), ct)).Status);
+        await using (var db = await database.OpenAsync(ct))
+            await db.ExecuteAsync("UPDATE property_memberships SET role_code='owner' WHERE property_id=@property AND user_id=@owner", new { property, owner });
+        Assert.True(await management.IsOwnerAsync(owner, property, ct));
+        Assert.Equal(HomeAutomation.Application.ManagementStatus.Done, (await management.SetDeviceConfirmationAsync(owner, property, deviceId,
+            new(false), ct)).Status);
+        Assert.False(Assert.Single(await store.DevicesAsync(owner, ct)).RequireConfirmation);
+        await using (var db = await database.OpenAsync(ct))
+            Assert.Equal(1, await db.ExecuteScalarAsync<int>("""
+                SELECT COUNT(*) FROM management_audit WHERE property_id=@property AND device_id=@deviceId AND action='deviceConfirmationChanged'
+                """, new { property, deviceId }));
+
+        // An exempt device switches without a confirmation; the mocked read-back still reports ON, so the outcome stays open.
+        var exempt = await service.CommandRelayAsync(owner, property, row.Id, new(false), ct);
+        Assert.Equal("unverified", exempt.Status);
+        Assert.Equal(4, handler.Methods.Count);
+        await AssertAuditAsync(exempt.Id, false, false);
+
         options.RelayWriteDevices[row.Id] = true;
         await service.SetRelayWritesAsync(owner, property, row.Id, false, ct);
         var disabled = await Assert.ThrowsAsync<EwelinkFailure>(() =>
-            service.CommandRelayAsync(owner, property, row.Id, new(false, false), ct));
+            service.CommandRelayAsync(owner, property, row.Id, new(false, Confirmed: true), ct));
         Assert.Equal("forbidden", disabled.Status);
-        Assert.Equal(2, handler.Methods.Count);
+        Assert.Equal(4, handler.Methods.Count);
+
+        async Task AssertAuditAsync(string id, bool required, bool confirmed)
+        {
+            await using var db = await database.OpenAsync(ct);
+            var entry = await db.QuerySingleAsync<(bool Required, bool Confirmed)>(
+                "SELECT confirmation_required, confirmed FROM ewelink_relay_commands WHERE id=@id", new { id });
+            Assert.Equal((required, confirmed), entry);
+        }
         await using var telemetry = await database.OpenAsync(ct);
         Assert.True(await telemetry.ExecuteScalarAsync<bool>("""
             SELECT lr.boolean_value FROM latest_readings lr

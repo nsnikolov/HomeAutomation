@@ -256,6 +256,40 @@ public sealed class PropertyManagementStore(Database database, ConfigurationVaul
         return ManagementResult.Done(device);
     }
 
+    /// <summary>
+    /// Sets whether manual ON/OFF commands to the device need a confirmation (migration 022). Owner only; audited with the old
+    /// and new value. Relay write enablement is a separate provider setting and is not touched.
+    /// </summary>
+    public async Task<ManagementResult> SetDeviceConfirmationAsync(string user, long property, long device,
+        DeviceConfirmationRequest request, CancellationToken ct)
+    {
+        if (request.RequireConfirmation is not { } required) return Invalid("Choose whether commands need a confirmation.");
+        await using var db = await database.OpenAsync(ct);
+        await using var tx = await db.BeginTransactionAsync(ct);
+        if (await LockAsync(db, tx, property, ct) is null) return NotFound();
+        if (!IsOwner(await RoleAsync(db, tx, property, user, ct)))
+            return Fail(ManagementStatus.Forbidden, "Only a property Owner can change command confirmation.");
+        var current = await db.QuerySingleOrDefaultAsync<bool?>(Query("""
+            SELECT require_confirmation FROM devices WHERE property_id=@property AND id=@device AND retired_at_utc IS NULL FOR UPDATE
+            """, ct, new { property, device }, tx));
+        if (current is null) return Fail(ManagementStatus.NotFound, "The device is not in this property.");
+        if (current != required)
+        {
+            await db.ExecuteAsync(Query("UPDATE devices SET require_confirmation=@required WHERE property_id=@property AND id=@device",
+                ct, new { property, device, required }, tx));
+            await AuditAsync(db, tx, property, user, "deviceConfirmationChanged", device: device,
+                detail: required ? "Confirmation required" : "Confirmation not required", ct: ct);
+        }
+        await tx.CommitAsync(ct);
+        return ManagementResult.Done(device);
+    }
+
+    public async Task<bool> IsOwnerAsync(string user, long property, CancellationToken ct)
+    {
+        await using var db = await database.OpenAsync(ct);
+        return IsOwner(await RoleAsync(db, null, property, user, ct));
+    }
+
     /// <summary>Sets or clears a device's room in the device row and in the provider assignment it is synchronized from.</summary>
     public async Task<ManagementResult> SetDeviceRoomAsync(string user, long property, long device, DeviceRoomRequest request, CancellationToken ct)
     {

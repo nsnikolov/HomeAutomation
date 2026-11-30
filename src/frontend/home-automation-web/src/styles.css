@@ -629,3 +629,14 @@ h3 { font-size: .98rem; font-weight: 650; }
 .daikin-spinner { animation: daikin-spin 1s linear infinite; }
 @keyframes daikin-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .daikin-spinner { animation-duration: 3s; } }
+
+/* eWeLink Cloud page: the Daikin card layout plus freshness, offline and relay-kind specifics. */
+.ewelink-sync { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.ewelink-values { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 36px; }
+.ewelink-values[data-stale] .daikin-big, .daikin-ambient[data-stale] { color: #5f6b78; }
+.ewelink-values[data-stale] .monitor-tile-icon { filter: grayscale(.85); }
+.ewelink-offline { color: var(--chip-alarm-fg); font-size: .82rem; font-weight: 650; }
+.ewelink-card[data-offline] .daikin-device-icon, .ewelink-card[data-offline] .monitor-tile-icon { filter: grayscale(1); }
+.ewelink-card[data-offline] .daikin-big { color: #5f6b78; }
+.action-menu-check { display: inline-block; width: 1.2em; color: var(--green); font-weight: 700; }
+.ewelink-card .daikin-name { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }

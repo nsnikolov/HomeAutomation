@@ -22,6 +22,8 @@ public sealed record RoomRequest(string Name, string? Description);
 
 public sealed record DeviceNameRequest(string? DisplayName);
 public sealed record DeviceRoomRequest(long? RoomId);
+/// <summary>Whether a manual ON/OFF for the device must be confirmed first. Only a property Owner changes it.</summary>
+public sealed record DeviceConfirmationRequest(bool? RequireConfirmation);
 public sealed record DeviceTransferRequest(long DestinationPropertyId);
 
 /// <summary>A device in another property the user manages that can be moved into the current one.</summary>
@@ -58,6 +60,10 @@ public interface IPropertyManagement
 
     Task<ManagementResult> RenameDeviceAsync(string user, long property, long device, DeviceNameRequest request, CancellationToken ct);
     Task<ManagementResult> SetDeviceRoomAsync(string user, long property, long device, DeviceRoomRequest request, CancellationToken ct);
+    Task<ManagementResult> SetDeviceConfirmationAsync(string user, long property, long device, DeviceConfirmationRequest request,
+        CancellationToken ct);
+    /// <summary>Whether the user is an Owner of the (not deleted) property.</summary>
+    Task<bool> IsOwnerAsync(string user, long property, CancellationToken ct);
     Task<IReadOnlyList<DeviceAuditEntry>?> DeviceAuditAsync(string user, long property, long device, CancellationToken ct);
     Task<IReadOnlyList<TransferableDevice>> TransferableAsync(string user, long property, CancellationToken ct);
     Task<DeviceTransferImpact?> TransferImpactAsync(string user, long property, long device, long destination, CancellationToken ct);

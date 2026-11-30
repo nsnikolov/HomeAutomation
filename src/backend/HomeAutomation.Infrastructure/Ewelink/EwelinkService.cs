@@ -17,10 +17,10 @@ public sealed record EwelinkDeviceView(string Id, string Name, string Model, lon
     bool RequiresRelayConfirmation = false, EwelinkRelayOutcome? RelayCommand = null, string? RelayControlStatus = null,
     IReadOnlyList<Metric>? SocketMetrics = null, bool? ObservedRelay = null, DateTimeOffset? ObservedRelayAt = null,
     ReadingQuality? ObservedRelayQuality = null, EwelinkElectricalStatus? ElectricalReporting = null,
-    IReadOnlyList<Metric>? ServerReceivedMetrics = null);
+    IReadOnlyList<Metric>? ServerReceivedMetrics = null, long? DeviceId = null, string? Icon = null, bool RelayCapable = false);
 public sealed record EwelinkView(string Status, bool Manage, DateTimeOffset? LastSuccess, DateTimeOffset? NextSync,
     IReadOnlyList<EwelinkDeviceView> Devices, IReadOnlyList<EwelinkDeviceView> Unassigned, DateTimeOffset? LastAttempt = null,
-    bool CanViewLiveElectrical = false);
+    bool CanViewLiveElectrical = false, bool CanConfigureConfirmation = false);
 
 internal sealed class EwelinkGate : SemaphoreSlim
 {
@@ -115,7 +115,12 @@ public sealed partial class EwelinkService
         var assigned = new List<EwelinkDeviceView>();
         foreach (var row in rows.Where(row => row.PropertyId == property))
         {
-            var view = View(row, reachable);
+            var view = View(row, reachable) with
+            {
+                DeviceId = row.DeviceId, Icon = row.Icon ?? DefaultIcon(row.Device), RequiresRelayConfirmation = row.ConfirmationRequired,
+                // Whether the hardware and protocol allow manual relay writes at all (not whether this viewer may send them).
+                RelayCapable = row.Device.SupportsRelayWrites
+            };
             if (manage)
             {
                 var device = row.Device;
@@ -123,7 +128,6 @@ public sealed partial class EwelinkService
                 view = view with
                 {
                     CanWriteRelay = control == "enabled",
-                    RequiresRelayConfirmation = device.RequiresRelayConfirmation,
                     RelayCommand = control == "enabled" ? await relayAudit.LatestAsync(row.Id, property, ct) : null,
                     RelayControlStatus = control,
                     ElectricalReporting = (options.LiveElectricalConfigured || options.ElectricalCollectionConfigured) &&
@@ -139,6 +143,10 @@ public sealed partial class EwelinkService
             Utc(account.LastAttempt), manage && reachable && options.LiveElectricalConfigured && electrical?.IsStopped == false &&
                 assigned.Any(device => device.ElectricalReporting is not null));
     }
+
+    /// <summary>The presentation kind when the device row has none: by model, never by name.</summary>
+    internal static string DefaultIcon(EwelinkDevice device) =>
+        device.Model == "THR320D" ? "thermostat" : device.HasRelay ? "relay" : "sensor";
 
     private EwelinkDeviceView View(EwelinkRow row, bool authorized)
     {

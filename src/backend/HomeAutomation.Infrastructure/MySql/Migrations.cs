@@ -49,6 +49,8 @@ public sealed class Migrations(Database database, ILogger<Migrations>? logger = 
                     await connection.ExecuteAsync(Query(sql, cancellationToken));
                     await connection.ExecuteAsync(Query(
                         "INSERT INTO schema_migrations (name, checksum) VALUES (@Name, @Checksum)", cancellationToken, migration));
+                    if (name.EndsWith(DeviceDefaultsMigration, StringComparison.Ordinal))
+                        await ReportDeviceDefaultsAsync(connection, cancellationToken);
                 }
                 catch (MySqlException error)
                 {
@@ -61,6 +63,33 @@ public sealed class Migrations(Database database, ILogger<Migrations>? logger = 
         {
             await connection.ExecuteScalarAsync<int?>(Query("SELECT RELEASE_LOCK(@Name)", CancellationToken.None, args));
         }
+    }
+
+    private const string DeviceControlMigration = ".022_device_control_settings.sql";
+    private const string DeviceDefaultsMigration = ".023_countryside_device_defaults.sql";
+
+    /// <summary>The devices migration 023 targets, by their stable inventory key, with the label used in warnings.</summary>
+    internal static readonly (string Label, string InventoryKey)[] DeviceDefaults =
+    [
+        ("Inverter In", "ewelink:72BD6F11611F81297E7CA3F5E507DCC4B4D0259F09BE2E332F19C1A879BD4048"),
+        ("Inverter out", "ewelink:9A50B6D1CAB9BB60B660157C4AC746665D68A4F27B2C4E1784018DC302926F5F"),
+        ("Boiler", "ewelink:90F0AD47A72CD97011719462C3EF1438B9560B94611BCBDB4222F6876F622941"),
+        ("Heatpump", "ewelink:5C42A7E2E514C5BCAE96D7E07E797A639249976849498AECD62292E9672A08A1"),
+        ("Cooker", "ewelink:04D2999A54D12F5DCC076496FFC70458B0B1B3AC64C4ED3F951C1DF1277D8291"),
+        ("THR pipe heater", "ewelink:32A2D9E645DC577C2B319EDD335363644F04BAAD59BFFB8E79CF49AE24F9D2F5"),
+    ];
+
+    /// <summary>Warns, without failing, about each Countryside House device the one-time data defaults did not find.</summary>
+    internal async Task<IReadOnlyList<string>> ReportDeviceDefaultsAsync(MySqlConnection connection, CancellationToken ct)
+    {
+        var found = (await connection.QueryAsync<string>(Query("""
+            SELECT d.inventory_key FROM devices d JOIN properties p ON p.id = d.property_id
+            WHERE p.name = 'Countryside House' AND d.retired_at_utc IS NULL AND d.inventory_key IN @keys
+            """, ct, new { keys = DeviceDefaults.Select(device => device.InventoryKey).ToArray() }))).ToHashSet(StringComparer.Ordinal);
+        var missing = DeviceDefaults.Where(device => !found.Contains(device.InventoryKey)).Select(device => device.Label).ToArray();
+        foreach (var label in missing)
+            logger?.LogWarning(5230, "Device defaults: the Countryside House eWeLink device {Device} was not found; its settings keep their defaults.", label);
+        return missing;
     }
 
     private const string EwelinkReceiveTimeMigration = ".010_ewelink_receive_time_provenance.sql";
@@ -140,6 +169,9 @@ public sealed class Migrations(Database database, ILogger<Migrations>? logger = 
                 (includeEwelink || !name.EndsWith(".007_ewelink_sync_budget.sql", StringComparison.Ordinal)) &&
                 (includeEwelink || !name.EndsWith(".008_ewelink_relay_commands.sql", StringComparison.Ordinal)) &&
                 (includeEwelink || !name.EndsWith(".009_ewelink_relay_preferences.sql", StringComparison.Ordinal)) &&
+                // Device control settings (022) and their one-time defaults (023) are read only by the eWeLink paths today.
+                (includeEwelink || !name.EndsWith(DeviceControlMigration, StringComparison.Ordinal)) &&
+                (includeEwelink || !name.EndsWith(DeviceDefaultsMigration, StringComparison.Ordinal)) &&
                 !name.EndsWith(EwelinkReceiveTimeMigration, StringComparison.Ordinal) &&
                 !name.EndsWith(TelemetryRollupMigration, StringComparison.Ordinal) &&
                 !name.EndsWith(LogicalDeviceMigration, StringComparison.Ordinal) &&

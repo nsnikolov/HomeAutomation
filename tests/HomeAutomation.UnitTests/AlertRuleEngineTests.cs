@@ -241,4 +241,49 @@ public sealed class AlertRuleEngineTests
         Assert.Equal(3, names.Values.Distinct(StringComparer.OrdinalIgnoreCase).Count());
         Assert.Equal("Pump (B)", names[2]);
     }
+
+    /// <summary>
+    /// Replays the flapping "test" rule (above 240 V, one Growatt reading every 5 minutes swinging 241/239/241/239…) through the
+    /// evaluator and the state machine, the way AlertWorker does, and counts the incidents it would open.
+    /// </summary>
+    private static (int Opened, int Cleared) Replay(double[] volts, TimeSpan hold, TimeSpan recoveryWait, double? recoveryThreshold)
+    {
+        var rule = All(Node(new RuleCondition("c1", [VoltageA], SignalAggregation.Single, ConditionOperator.GreaterThan, 240, Unit: "V",
+            RecoveryNumber: recoveryThreshold, FreshnessSeconds: 900)));
+        var state = new RuleRuntime(RulePhase.Inactive);
+        var (opened, cleared) = (0, 0);
+        for (var index = 0; index < volts.Length; index++)
+        {
+            var reading = volts[index];
+            // The worker also sweeps every 30 seconds between readings; the reading stays the latest until the next one.
+            for (var sweep = 0; sweep < 10; sweep++)
+            {
+                var at = Now.AddMinutes(index * 5).AddSeconds(sweep * 30);
+                var latched = state.Phase is RulePhase.Active or RulePhase.Recovering;
+                var truth = RuleEvaluator.Evaluate(rule, (_, signal) => new SignalReading(signal, "GridVoltage", Number: reading,
+                    ObservedAt: Now.AddMinutes(index * 5)), at, latched).Result;
+                (state, var transition) = RuleStateMachine.Step(state, truth, Now.AddMinutes(index * 5), at, hold, recoveryWait);
+                if (transition == RuleTransition.Activated) opened++;
+                if (transition == RuleTransition.Cleared) cleared++;
+            }
+        }
+        return (opened, cleared);
+    }
+
+    [Fact]
+    public void HoldAndHysteresisStopARuleFromFlappingAroundItsThreshold()
+    {
+        double[] swinging = [241, 239, 241, 239, 241, 239];
+        // Unchanged settings of the existing rule (60 s confirm, 120 s recover, no recovery threshold): it flaps exactly as before.
+        Assert.Equal((3, 3), Replay(swinging, TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(120), null));
+        // No hold and no hysteresis at all: every crossing opens or closes.
+        Assert.Equal((3, 3), Replay(swinging, TimeSpan.Zero, TimeSpan.Zero, null));
+        // Hold (Задържане) of 10 minutes: a 5-minute excursion above the threshold never opens an incident.
+        Assert.Equal((0, 0), Replay(swinging, TimeSpan.FromMinutes(10), TimeSpan.FromSeconds(120), null));
+        // A sustained excursion still opens after the hold.
+        Assert.Equal((1, 0), Replay([241, 242, 243, 241], TimeSpan.FromMinutes(10), TimeSpan.FromSeconds(120), null));
+        // Hysteresis (Хистерезис) of 2 V: opens above 240 and closes only below 238, so 239 between the two thresholds keeps it open.
+        Assert.Equal((1, 0), Replay(swinging, TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(120), 238));
+        Assert.Equal((1, 1), Replay([241, 239, 237.5], TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(120), 238));
+    }
 }

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router'
 import {
-  AlertApiError, alertsApi, evidenceValue, formatDuration, qualityLabel, severityLabel, type IncidentEvent, type IncidentFilters,
+  AlertApiError, alertsApi, evidenceValue, formatElapsed, qualityLabel, severityLabel, type IncidentEvent, type IncidentFilters,
   type NotificationFilters, type NotificationItem, type NotificationPreferences, type Severity,
 } from '../../shared/alerts'
 import type { Property } from '../../shared/types'
@@ -128,7 +128,7 @@ const eventText = (event: IncidentEvent, rule: string) => {
     case 'deescalated': return `De-escalated from ${severityLabel[event.fromSeverity!]} to ${severityLabel[event.toSeverity!]}`
     case 'ruleActivated': return `${rule} became active`
     case 'ruleCleared': return `${rule} cleared${event.detail?.reason && event.detail.reason !== 'recovered' ? ` (${humanize(event.detail.reason)})` : ''}`
-    case 'resolved': return `Resolved${event.detail?.durationSeconds != null ? ` after ${formatDuration(Math.round(event.detail.durationSeconds))}` : ''}${
+    case 'resolved': return `Изчистен${event.detail?.durationSeconds != null ? ` след ${formatElapsed(event.detail.durationSeconds)}` : ''}${
       event.detail?.reason && event.detail.reason !== 'recovered' ? ` (${humanize(event.detail.reason)})` : ''}`
     case 'acknowledged': return 'Acknowledged'
     case 'reminder': return 'Reminder sent'

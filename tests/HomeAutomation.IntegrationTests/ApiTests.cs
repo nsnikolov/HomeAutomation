@@ -820,7 +820,8 @@ public sealed class ApiTests : IClassFixture<ApiTests.Host>
         private EwelinkRelayOutcome? result;
         public Task<EwelinkRelayOutcome?> LatestAsync(string device, long property, CancellationToken ct) =>
             Task.FromResult(result);
-        public Task<string> BeginAsync(string actor, string device, long property, bool on, DateTimeOffset now, CancellationToken ct)
+        public Task<string> BeginAsync(string actor, string device, long property, bool on, DateTimeOffset now, CancellationToken ct,
+            bool? confirmationRequired = null, bool? confirmed = null)
         {
             Assert.Equal("viewer", actor);
             Assert.Equal(1, property);
@@ -973,6 +974,8 @@ public sealed class ApiTests : IClassFixture<ApiTests.Host>
                 services.AddSingleton<ITelemetryHistory, HistoryApiTests.HistoryFixture>();
                 services.RemoveAll<ILogicalDevices>();
                 services.AddSingleton<ILogicalDevices, LogicalDeviceApiTests.LogicalFixture>();
+                services.RemoveAll<IPropertyManagement>();
+                services.AddSingleton<IPropertyManagement, PropertyManagementApiTests.Fake>();
                 services.RemoveAll<TuyaOptions>();
                 services.AddSingleton(new TuyaOptions());
                 services.RemoveAll<EwelinkOptions>();

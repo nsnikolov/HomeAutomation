@@ -7,10 +7,14 @@ namespace HomeAutomation.Infrastructure.Ewelink;
 
 internal sealed record EwelinkAccount(string Owner, byte[]? Envelope, string Status, DateTime? LastSuccess, DateTime? NextSync,
     DateTime? LastAttempt);
+/// <param name="DeviceId">The provider-neutral device row in the assigned property, when telemetry has registered it.</param>
+/// <param name="RequireConfirmation">That row's confirmation setting; null (no row yet) is treated as required.</param>
+/// <param name="Icon">That row's presentation kind, or null to derive it from the model.</param>
 internal sealed record EwelinkRow(string Id, string ExternalId, long? PropertyId, long? RoomId, string Snapshot,
-    bool? RelayWriteEnabled = null)
+    bool? RelayWriteEnabled = null, long? DeviceId = null, bool? RequireConfirmation = null, string? Icon = null)
 {
     public EwelinkDevice Device => JsonSerializer.Deserialize<EwelinkDevice>(Snapshot)!;
+    public bool ConfirmationRequired => RequireConfirmation ?? true;
 }
 
 internal interface IEwelinkStore
@@ -107,10 +111,14 @@ internal sealed class EwelinkStore(Database database, Migrations migrations) : I
     public async Task<IReadOnlyList<EwelinkRow>> DevicesAsync(string owner, CancellationToken ct)
     {
         await using var db = await database.OpenAsync(ct);
+        // The device row's inventory key is "ewelink:" + upper-case SHA-256 hex of the eWeLink id (TelemetryWriter).
         return (await db.QueryAsync<EwelinkRow>(Query("""
-            SELECT public_id AS Id,external_id AS ExternalId,property_id AS PropertyId,room_id AS RoomId,snapshot AS Snapshot,
-                   relay_write_enabled AS RelayWriteEnabled
-            FROM ewelink_devices WHERE owner_id=@owner ORDER BY public_id
+            SELECT e.public_id AS Id,e.external_id AS ExternalId,e.property_id AS PropertyId,e.room_id AS RoomId,e.snapshot AS Snapshot,
+                   e.relay_write_enabled AS RelayWriteEnabled,d.id AS DeviceId,d.require_confirmation AS RequireConfirmation,d.icon AS Icon
+            FROM ewelink_devices e
+            LEFT JOIN devices d ON d.property_id=e.property_id AND d.retired_at_utc IS NULL
+                AND d.inventory_key=CONCAT('ewelink:',UPPER(SHA2(e.external_id,256)))
+            WHERE e.owner_id=@owner ORDER BY e.public_id
             """, ct, new { owner }))).AsList();
     }
 

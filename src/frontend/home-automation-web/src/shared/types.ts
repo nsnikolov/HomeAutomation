@@ -113,11 +113,19 @@ export type EwelinkDevice = {
   electricalReporting?: { status: 'waitingForActivation' | 'awaitingReport' | 'receivingReports' | 'activationRejected' | 'activationUnconfirmed' | 'scheduledCollection' | 'deviceUnavailable'; providerCode?: number | null } | null
   canWriteRelay?: boolean; requiresRelayConfirmation?: boolean; relayCommand?: EwelinkRelayOutcome | null
   relayControlStatus?: 'enabled' | 'deviceDisabled' | 'globalDisabled' | 'awaitingDiscovery' | 'unsupported' | null
+  /** The provider-neutral device row (device settings), once telemetry has registered it in this property. */
+  deviceId?: number | null
+  /** The hardware and protocol allow manual relay writes (independent of who may send them). */
+  relayCapable?: boolean
+  /** Presentation kind from the device settings or derived from the model, for example boiler or relay. */
+  icon?: string | null
 }
 export type EwelinkState = {
   status: string; manage: boolean; lastSuccess: string | null; nextSync: string | null; lastAttempt?: string | null
   devices: EwelinkDevice[]; unassigned: EwelinkDevice[]
   canViewLiveElectrical?: boolean
+  /** The viewer is an Owner of the property and may change command confirmation. */
+  canConfigureConfirmation?: boolean
 }
 
 export type TuyaReading = {

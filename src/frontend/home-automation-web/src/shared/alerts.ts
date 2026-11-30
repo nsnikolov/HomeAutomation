@@ -266,7 +266,19 @@ export const qualityLabel: Record<SignalEvidence['quality'], string> = {
   fresh: 'Fresh', stale: 'Too old', missing: 'No reading', invalid: 'Invalid', unavailable: 'Unavailable',
 }
 
-export const truthLabel: Record<Truth, string> = { true: 'True', false: 'False', unknown: 'Unknown' }
+export const truthLabel: Record<Truth, string> = { true: 'Условието е изпълнено', false: 'Условието не е изпълнено', unknown: 'Неизвестно' }
+
+/** Elapsed time in Bulgarian, for example “19 ч 7 мин”, “3 д 2 ч” or “45 с”. */
+export function formatElapsed(seconds: number) {
+  const total = Math.max(0, Math.round(seconds))
+  if (total < 60) return `${total} с`
+  const minutes = Math.floor(total / 60) % 60
+  const hours = Math.floor(total / 3600) % 24
+  const days = Math.floor(total / 86400)
+  if (days > 0) return [`${days} д`, hours ? `${hours} ч` : ''].filter(Boolean).join(' ')
+  if (hours > 0) return [`${hours} ч`, minutes ? `${minutes} мин` : ''].filter(Boolean).join(' ')
+  return `${minutes} мин`
+}
 
 export const defaultPolicy: NotificationPolicy = {
   onActivation: true, onEscalation: true, onDeescalation: false, onResolution: true, reminderMinutes: 0, suppressWhileActive: null,

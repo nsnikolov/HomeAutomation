@@ -5,13 +5,19 @@ using static HomeAutomation.Infrastructure.MySql.Database;
 
 namespace HomeAutomation.Infrastructure.Ewelink;
 
-public sealed record EwelinkRelayCommand(bool? On, bool ConfirmedProtected);
+/// <param name="Confirmed">The operator confirmed this command in the page dialog.</param>
+/// <param name="ConfirmedProtected">The earlier spelling of <paramref name="Confirmed"/>, still accepted from older pages.</param>
+public sealed record EwelinkRelayCommand(bool? On, bool ConfirmedProtected = false, bool Confirmed = false)
+{
+    public bool IsConfirmed => Confirmed || ConfirmedProtected;
+}
 public sealed record EwelinkRelayOutcome(string Id, string Status, bool Open);
 
 internal interface IEwelinkRelayAudit
 {
     Task<EwelinkRelayOutcome?> LatestAsync(string device, long property, CancellationToken ct);
-    Task<string> BeginAsync(string actor, string device, long property, bool on, DateTimeOffset now, CancellationToken ct);
+    Task<string> BeginAsync(string actor, string device, long property, bool on, DateTimeOffset now, CancellationToken ct,
+        bool? confirmationRequired = null, bool? confirmed = null);
     Task FinishAsync(string id, string status, DateTimeOffset? resolvedAt, CancellationToken ct);
     Task ReconcileAsync(string device, long property, bool on, DateTimeOffset observedAt, CancellationToken ct);
 }
@@ -29,17 +35,19 @@ internal sealed class EwelinkRelayAudit(Database database) : IEwelinkRelayAudit
         return entry is null ? null : new(entry.Id, entry.Status, entry.ResolvedAt is null);
     }
 
-    public async Task<string> BeginAsync(string actor, string device, long property, bool on, DateTimeOffset now, CancellationToken ct)
+    public async Task<string> BeginAsync(string actor, string device, long property, bool on, DateTimeOffset now, CancellationToken ct,
+        bool? confirmationRequired = null, bool? confirmed = null)
     {
         await using var db = await database.OpenAsync(ct);
         var id = Guid.NewGuid().ToString("N");
         try
         {
             if (await db.ExecuteAsync(Query("""
-                INSERT INTO ewelink_relay_commands(id,device_id,property_id,actor_id,desired_on,requested_at_utc,status)
-                SELECT @id,public_id,@property,@actor,@on,@at,'pending'
+                INSERT INTO ewelink_relay_commands(id,device_id,property_id,actor_id,desired_on,requested_at_utc,status,
+                    confirmation_required,confirmed)
+                SELECT @id,public_id,@property,@actor,@on,@at,'pending',@confirmationRequired,@confirmed
                 FROM ewelink_devices WHERE public_id=@device AND owner_id=@actor AND property_id=@property
-                """, ct, new { id, device, property, actor, on, at = now.UtcDateTime })) != 1)
+                """, ct, new { id, device, property, actor, on, at = now.UtcDateTime, confirmationRequired, confirmed })) != 1)
                 throw new EwelinkFailure("notFound");
         }
         catch (MySqlException error) when (error.ErrorCode == MySqlErrorCode.DuplicateKeyEntry)

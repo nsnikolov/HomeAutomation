@@ -54,21 +54,28 @@ public sealed partial class EwelinkService
                 ?? throw new EwelinkFailure("notFound");
             if (!RelayWritesEnabled(row)) throw new EwelinkFailure("forbidden");
             var device = row.Device;
-            CheckRelayCommand(device, on, command.ConfirmedProtected, now, TimeSpan.FromMinutes(options.PollMinutes * 2 + 5));
+            // The device row decides whether a confirmation is needed; writes enablement was checked above and is independent.
+            var required = row.ConfirmationRequired;
+            CheckRelayCommand(device, on, required, command.IsConfirmed, now, TimeSpan.FromMinutes(options.PollMinutes * 2 + 5));
             var tokens = vault.Open(actor, options.AppId!, account.Envelope);
             if (tokens.AccessExpires <= now.AddSeconds(30))
                 throw new EwelinkFailure("relayUnavailable");
 
-            var audit = await relayAudit.BeginAsync(actor, id, property, on, now, ct);
+            var audit = await relayAudit.BeginAsync(actor, id, property, on, now, ct, required, command.IsConfirmed);
             return await DispatchRelayAsync(actor, property, row, device, tokens, on, audit);
         }
         finally { gate.Release(); }
     }
 
-    internal static void CheckRelayCommand(EwelinkDevice device, bool on, bool confirmed, DateTimeOffset now, TimeSpan freshness)
+    /// <summary>
+    /// Rejects a relay command before dispatch. <paramref name="required"/> is the device setting; a request for such a device must
+    /// carry an explicit <paramref name="confirmed"/>, otherwise it fails with <c>relayConfirmationRequired</c>.
+    /// </summary>
+    internal static void CheckRelayCommand(EwelinkDevice device, bool on, bool required, bool confirmed, DateTimeOffset now,
+        TimeSpan freshness)
     {
         if (!device.SupportsRelayWrites) throw new EwelinkFailure("unsupportedCommand");
-        if (device.RequiresRelayConfirmation && !confirmed) throw new EwelinkFailure("relayConfirmationRequired");
+        if (required && !confirmed) throw new EwelinkFailure("relayConfirmationRequired");
         if (device.Connectivity != Connectivity.Online || device.Relay is null || device.RelayAt < device.SeenAt ||
             Telemetry.Quality(device.SeenAt, now, freshness) != ReadingQuality.Fresh ||
             Telemetry.Quality(device.RelayAt, now, freshness) != ReadingQuality.Fresh ||

@@ -4,12 +4,12 @@ import type { ReactNode } from 'react'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 import {
-  alertsApi, ruleSummary, type AlertRuleInput, type AlertRuleView, type IncidentDetail, type NotificationSummary, type SignalCatalogEntry,
+  alertsApi, formatElapsed, ruleSummary, truthLabel, type AlertRuleInput, type AlertRuleView, type IncidentDetail, type NotificationSummary, type SignalCatalogEntry,
 } from '../../shared/alerts'
 import { AlertRules } from './AlertRules'
 import { AlertsPage } from './AlertsPage'
 import { browserNotificationEvent, CriticalBanner, NotificationBell, useBrowserNotifications } from './NotificationCenter'
-import { emptyRule, RuleEditor, validateRule } from './RuleEditor'
+import { emptyRule, hysteresisText, recoveryFor, RuleEditor, validateRule } from './RuleEditor'
 
 const property = { id: 1, name: 'Countryside House', timeZone: 'Europe/Sofia' }
 const at = '2026-11-27T13:20:00Z'
@@ -79,13 +79,13 @@ it('builds a rule visually, offers only valid comparisons per signal type, previ
   fireEvent.change(condition.getByLabelText('Signal'), { target: { value: soc.key } })
   fireEvent.change(condition.getByLabelText('Comparison'), { target: { value: 'lessThan' } })
   fireEvent.change(condition.getByLabelText('Threshold (%)'), { target: { value: '35' } })
-  fireEvent.change(condition.getByLabelText('Recovers above (%)'), { target: { value: '40' } })
+  fireEvent.change(condition.getByLabelText('Хистерезис (%)'), { target: { value: '5' } })
   expect(screen.getByText(/When Battery · Battery SOC is below 35% for 1 min, create a Warning battery low incident\./)).toBeInTheDocument()
 
   fireEvent.click(screen.getByRole('button', { name: 'Preview with latest readings' }))
   const table = await screen.findByRole('region', { name: 'Rule preview' })
   expect(within(table).getByText('Too old · The latest reading is older than the allowed age.')).toBeInTheDocument()
-  expect(within(table).getAllByText('Unknown').length).toBeGreaterThan(0)
+  expect(within(table).getAllByText('Неизвестно').length).toBeGreaterThan(0)
   expect(within(table).getByText(/never creates incidents or notifications/)).toBeInTheDocument()
   expect(preview).toHaveBeenCalledTimes(1)
   expect(create).not.toHaveBeenCalled()
@@ -287,4 +287,46 @@ it('shows a system notification only for a background tab with permission and re
   expect(report).toHaveBeenLastCalledWith(3, 'notShown', 'permission')
   expect(created).toHaveLength(1)
   vi.unstubAllGlobals()
+})
+
+it('formats incident durations readably in Bulgarian and names condition results', () => {
+  expect(formatElapsed(68834)).toBe('19 ч 7 мин')
+  expect(formatElapsed(45)).toBe('45 с')
+  expect(formatElapsed(300)).toBe('5 мин')
+  expect(formatElapsed(7200)).toBe('2 ч')
+  expect(formatElapsed(3 * 86400 + 2 * 3600 + 59)).toBe('3 д 2 ч')
+  expect(truthLabel).toEqual({ true: 'Условието е изпълнено', false: 'Условието не е изпълнено', unknown: 'Неизвестно' })
+})
+
+it('stores hysteresis as the existing recovery threshold on the recovered side of the threshold', () => {
+  expect(recoveryFor('greaterThan', 240, '2')).toBe(238)
+  expect(recoveryFor('lessThan', 35, '5')).toBe(40)
+  expect(recoveryFor('greaterThan', 240, '')).toBeNull()
+  expect(recoveryFor('greaterThan', 240, '0')).toBeNull()
+  expect(recoveryFor('greaterThan', 240, '-3')).toBeNull()
+  expect(hysteresisText('greaterThan', 240, 238, 'V')).toBe('Отваря при > 240 V, затваря при < 238 V.')
+  expect(hysteresisText('greaterThanOrEqual', 240, null, 'V')).toBe('Отваря при ≥ 240 V, затваря при < 240 V.')
+})
+
+it('edits hold in minutes, hysteresis as a margin, and warns when the hold is shorter than the data interval', async () => {
+  const create = vi.spyOn(alertsApi, 'createRule').mockResolvedValue({ id: 9 })
+  show(<RuleEditor property={property} catalog={catalog} initial={emptyRule()} onSaved={() => undefined} onCancel={() => undefined} />)
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'test' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Add condition' }))
+  const condition = within(screen.getByRole('group', { name: 'Condition c1' }))
+  fireEvent.change(condition.getByLabelText('Signal'), { target: { value: voltage.key } })
+  fireEvent.change(condition.getByLabelText('Comparison'), { target: { value: 'greaterThan' } })
+  fireEvent.change(condition.getByLabelText('Threshold (V)'), { target: { value: '240' } })
+  expect(screen.getByText(/Данните за тези сигнали идват на около 5 мин/)).toBeInTheDocument()
+  fireEvent.change(condition.getByLabelText('Хистерезис (V)'), { target: { value: '2' } })
+  expect(condition.getByText('Отваря при > 240 V, затваря при < 238 V.')).toBeInTheDocument()
+  fireEvent.change(condition.getByLabelText('Threshold (V)'), { target: { value: '245' } })
+  expect(condition.getByText('Отваря при > 245 V, затваря при < 243 V.')).toBeInTheDocument()
+  fireEvent.change(screen.getByLabelText('Задържане (мин)'), { target: { value: '10' } })
+  expect(screen.queryByText(/Данните за тези сигнали идват/)).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Save rule' }))
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1))
+  const saved = create.mock.calls[0][1]
+  expect(saved.activationSeconds).toBe(600)
+  expect(saved.definition.children[0].condition).toMatchObject({ number: 245, recoveryNumber: 243 })
 })

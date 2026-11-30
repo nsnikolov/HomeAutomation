@@ -74,3 +74,4 @@ This index lists substantial Codex development prompts in sequence. Each linked 
 70. 2026-11-29 · [Икони на стойностите в таблото (Dashboard)](0070-dashboard-tile-icons.md)
 71. 2026-11-29 · [Нов, по-компактен дизайн на страницата Daikin ONECTA](0071-compact-daikin-page.md)
 72. 2026-11-29 · [Смяна на режима на вентилатора за климатиците Daikin и премахване на UTC часа от tooltip-а на таблото](0072-daikin-fan-mode-and-dashboard-tooltip-time.md)
+73. 2026-11-29 · [Нов дизайн на eWeLink Cloud, потвърждение за ON/OFF по устройство и защита от трептене при алармите](0073-ewelink-redesign-confirmation-alert-flapping.md)

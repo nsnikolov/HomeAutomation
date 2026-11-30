@@ -19,10 +19,10 @@ export function WaterThermometerGlyph(props: GlyphProps) {
 export function TargetThermometerGlyph(props: GlyphProps) {
   return <Glyph {...props}><path d={thermometerBody} /><circle cx="17.5" cy="8.5" r="4" /><circle cx="17.5" cy="8.5" r=".75" /></Glyph>
 }
-function VoltageGlyph(props: GlyphProps) {
+export function VoltageGlyph(props: GlyphProps) {
   return <Glyph {...props}><circle cx="12" cy="12" r="10" /><path d="m8.5 8 3.5 8 3.5-8" /></Glyph>
 }
-function CurrentGlyph(props: GlyphProps) {
+export function CurrentGlyph(props: GlyphProps) {
   return <Glyph {...props}><circle cx="12" cy="12" r="10" /><path d="m8.5 16.5 3.5-9 3.5 9" /><path d="M9.8 13.5h4.4" /></Glyph>
 }
 function SineGlyph(props: GlyphProps) {

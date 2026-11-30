@@ -48,6 +48,10 @@ internal static class PropertyManagementEndpoints
         routes.MapPut("/devices/{deviceId:long}/room", (long propertyId, long deviceId, DeviceRoomRequest request, HttpContext http,
             IPropertyManagement store, IMonitoringDashboardNotifier notifier, CancellationToken ct) =>
             ChangeAsync(notifier, [propertyId], store.SetDeviceRoomAsync(MonitoringEndpoints.UserId(http.User), propertyId, deviceId, request, ct), ct));
+        routes.MapPut("/devices/{deviceId:long}/confirmation", (long propertyId, long deviceId, DeviceConfirmationRequest request,
+            HttpContext http, IPropertyManagement store, IMonitoringDashboardNotifier notifier, CancellationToken ct) =>
+            ChangeAsync(notifier, [propertyId], store.SetDeviceConfirmationAsync(MonitoringEndpoints.UserId(http.User), propertyId, deviceId,
+                request, ct), ct));
         routes.MapGet("/devices/{deviceId:long}/audit", async (long propertyId, long deviceId, HttpContext http, IPropertyManagement store,
             CancellationToken ct) =>
             await store.DeviceAuditAsync(MonitoringEndpoints.UserId(http.User), propertyId, deviceId, ct) is { } audit ? Results.Ok(audit) : Results.NotFound());

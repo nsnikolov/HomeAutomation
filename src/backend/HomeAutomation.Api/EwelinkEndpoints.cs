@@ -109,8 +109,14 @@ internal static class EwelinkEndpoints
                 });
             }
         });
-        propertyRoutes.MapGet("/", (HttpContext http, long property, EwelinkService service, EwelinkOptions options, CancellationToken ct) =>
-            service.ViewAsync(User(http), property, options.IsOperator(http.User.Identity?.Name), ct));
+        propertyRoutes.MapGet("/", async (HttpContext http, long property, EwelinkService service, EwelinkOptions options,
+            IPropertyManagement management, CancellationToken ct) =>
+        {
+            var view = await service.ViewAsync(User(http), property, options.IsOperator(http.User.Identity?.Name), ct);
+            // Only an Owner may change whether commands need a confirmation; the PUT enforces it again.
+            return view.Devices.Count > 0 && await management.IsOwnerAsync(User(http), property, ct)
+                ? view with { CanConfigureConfirmation = true } : view;
+        });
         propertyRoutes.MapPost("/connect", async (HttpContext http, long property, EwelinkConsent consent,
             EwelinkService service, EwelinkOptions options, CancellationToken ct) =>
         {

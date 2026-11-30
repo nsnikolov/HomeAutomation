@@ -66,23 +66,37 @@ public sealed class EwelinkTests
     }
 
     [Fact]
-    public void RelayPolicyRejectsUnverifiedDevicesAndRetainsInverterProtectionAfterRename()
+    public void RelayPolicyFollowsTheDeviceConfirmationSettingAndRejectsUnverifiedDevices()
     {
         var device = new EwelinkDevice("fixture", "Inverter out", "PSF-X67", "", false,
             Connectivity.Online, Now, true, false, Now, Uiid: 32);
-        var renamed = EwelinkMapping.Merge(device with { Name = "Renamed" }, device);
-        Assert.True(renamed.ProtectedRelay);
-        EwelinkService.CheckRelayCommand(renamed, true, true, Now, TimeSpan.FromMinutes(15));
-        Reject(renamed, false, "relayConfirmationRequired");
-        Reject(renamed with { Uiid = null }, true, "unsupportedCommand");
-        Reject(renamed with { Uiid = 181, Model = "THR320D" }, true, "unsupportedCommand");
-        Reject(renamed with { Shared = true }, true, "unsupportedCommand");
-        Reject(renamed with { Connectivity = Connectivity.Offline }, true, "relayUnavailable");
-        Reject(renamed with { RelayAt = Now.AddMinutes(-16) }, true, "relayUnavailable");
+        // A device that requires confirmation is refused without it and accepted with it.
+        Reject(device, required: true, confirm: false, "relayConfirmationRequired");
+        EwelinkService.CheckRelayCommand(device, true, true, true, Now, TimeSpan.FromMinutes(15));
+        // A device exempt from confirmation (the boiler) is accepted without it; the name plays no part.
+        EwelinkService.CheckRelayCommand(device with { Name = "Boiler" }, true, false, false, Now, TimeSpan.FromMinutes(15));
+        EwelinkService.CheckRelayCommand(device, true, false, false, Now, TimeSpan.FromMinutes(15));
+        // Confirmation never overrides the device checks.
+        Reject(device with { Uiid = null }, true, true, "unsupportedCommand");
+        Reject(device with { Uiid = 181, Model = "THR320D" }, true, true, "unsupportedCommand");
+        Reject(device with { Shared = true }, true, true, "unsupportedCommand");
+        Reject(device with { Connectivity = Connectivity.Offline }, true, true, "relayUnavailable");
+        Reject(device with { Connectivity = Connectivity.Offline }, false, false, "relayUnavailable");
+        Reject(device with { RelayAt = Now.AddMinutes(-16) }, true, true, "relayUnavailable");
+        Reject(device with { Relay = true }, false, false, "relayAlreadyInState");
 
-        static void Reject(EwelinkDevice candidate, bool confirm, string reason) =>
+        // Snapshots stored before migration 022 carried ProtectedRelay; they still read.
+        var legacy = JsonSerializer.Deserialize<EwelinkDevice>(JsonSerializer.Serialize(device).Replace("\"Uiid\":32", "\"Uiid\":32,\"ProtectedRelay\":true"))!;
+        Assert.Equal(device.Name, legacy.Name);
+        Assert.True(new EwelinkRelayCommand(true, ConfirmedProtected: true).IsConfirmed);
+        Assert.True(new EwelinkRelayCommand(true, Confirmed: true).IsConfirmed);
+        Assert.False(new EwelinkRelayCommand(true).IsConfirmed);
+        Assert.Equal("relay", EwelinkService.DefaultIcon(device));
+        Assert.Equal("thermostat", EwelinkService.DefaultIcon(device with { Model = "THR320D" }));
+
+        static void Reject(EwelinkDevice candidate, bool required, bool confirm, string reason) =>
             Assert.Equal(reason, Assert.Throws<EwelinkFailure>(() =>
-                EwelinkService.CheckRelayCommand(candidate, true, confirm, Now, TimeSpan.FromMinutes(15))).Status);
+                EwelinkService.CheckRelayCommand(candidate, true, required, confirm, Now, TimeSpan.FromMinutes(15))).Status);
     }
 
     [Theory]

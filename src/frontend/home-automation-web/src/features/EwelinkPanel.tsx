@@ -1,33 +1,49 @@
-import { memo, useEffect } from 'react'
+import { memo, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router'
+import { Droplet, Lock, Power, RefreshCw, ShieldCheck } from 'lucide-react'
 import { api, ApiError } from '../shared/api'
-import type { EwelinkDevice, Property } from '../shared/types'
-import { Badge, Button, Card } from '../shared/ui'
-import { formatMoment, humanize } from '../shared/utils'
+import { ActionMenu, type ActionMenuItem } from '../shared/ActionMenu'
+import { ConfirmDialog } from '../shared/ConfirmDialog'
+import type { EwelinkDevice, Metric, Property, Reading } from '../shared/types'
+import { Button, Card } from '../shared/ui'
+import { formatMoment } from '../shared/utils'
 import { AssignHere } from './AssignHere'
 import { DeviceCardOrder, useDevicePreferences } from './DeviceCardOrder'
 import { formatReading } from './Devices'
+import { CurrentGlyph, TileIcon, VoltageGlyph } from './TileIcon'
+import { ago, CardHead, CardViewToggle, ControlFeedback, Details, lastData, ReadOnlyChip, StatusDot, useCardView,
+  type Feedback, type StatusTone } from './cards/CardParts'
+import { Spinner } from './daikin/icons'
+import { DeviceKindIcon } from './ewelink/icons'
 import { useEwelinkElectricalViewer } from './useEwelinkElectricalViewer'
 
+export const ewelinkViewKey = 'homeautomation:ewelink-view'
+const successMs = 4000
+
 const electricalStatuses = {
-  waitingForActivation: 'Waiting to activate electrical reporting.',
-  awaitingReport: 'Electrical reporting accepted. Waiting for a measurement change.',
-  receivingReports: 'Receiving live electrical reports.',
-  activationRejected: 'CoolKit rejected electrical reporting.',
-  activationUnconfirmed: 'CoolKit did not acknowledge electrical reporting.',
-  scheduledCollection: 'Background collection is on. The next electrical reporting window is scheduled.',
-  deviceUnavailable: 'The device did not respond to electrical reporting. Retrying later.',
+  waitingForActivation: 'Изчаква активиране на отчитането на мощност.',
+  awaitingReport: 'Отчитането е прието; чака промяна на измерването.',
+  receivingReports: 'Получава живи отчети за мощност.',
+  activationRejected: 'CoolKit отказа отчитането на мощност.',
+  activationUnconfirmed: 'CoolKit не потвърди отчитането на мощност.',
+  scheduledCollection: 'Фоновото събиране е включено; следващият прозорец е насрочен.',
+  deviceUnavailable: 'Устройството не отговори за отчитане на мощност. Нов опит по-късно.',
 }
 
-const measurementRows = [
-  ['temperature', 'Temperature'],
-  ['humidity', 'Relative humidity'],
-  ['activePower', 'Active power'],
-  ['voltage', 'Voltage'],
-  ['current', 'Current'],
-  ['energy', 'Cumulative energy'],
-] as const
+const controlLabels: Record<string, string> = {
+  enabled: 'Разрешено', deviceDisabled: 'Изключено за това устройство', globalDisabled: 'Изключено в конфигурацията на backend-а',
+  awaitingDiscovery: 'Изчаква проверка на протокола при следващото откриване', unsupported: 'Не поддържа ръчно управление',
+}
+
+const relayErrors: Record<string, string> = {
+  relayConfirmationRequired: 'Командата изисква потвърждение.',
+  commandPending: 'Предишна команда още се изпълнява.',
+  relayUnavailable: 'Релето не е достъпно с прясно състояние.',
+  relayAlreadyInState: 'Релето вече е в това състояние.',
+  forbidden: 'Управлението е изключено или нямаш права.',
+  unsupportedCommand: 'Устройството не поддържа тази команда.',
+}
 
 const statuses: Record<string, string> = {
   notConfigured: 'eWeLink Cloud needs approved Developer credentials.',
@@ -45,6 +61,16 @@ const statuses: Record<string, string> = {
   syncDeferred: 'The next discovery is scheduled later.',
   unavailable: 'eWeLink is temporarily unavailable.',
   httpsRequired: 'Open Home Automation from the HTTPS origin registered with eWeLink.',
+}
+
+const relayState = (device: EwelinkDevice) => device.observedRelay ?? device.relay
+
+/** “X онлайн · Y офлайн · Z включени” over the assigned devices. */
+export function ewelinkSummary(devices: readonly EwelinkDevice[]) {
+  const online = devices.filter(device => device.connectivity === 'online').length
+  const offline = devices.filter(device => device.connectivity === 'offline').length
+  const on = devices.filter(device => relayState(device) === true).length
+  return `${online} онлайн · ${offline} офлайн · ${on} включени`
 }
 
 export function EwelinkPanel({ property }: { property: Property }) {
@@ -78,8 +104,9 @@ export function EwelinkPanel({ property }: { property: Property }) {
     },
     onSettled: () => cache.invalidateQueries({ queryKey: key }),
   })
+  const [cardView, setCardView] = useCardView(ewelinkViewKey)
+  const [confirmDisconnect, setConfirmDisconnect] = useState(false)
   const connected = view?.status !== 'disconnected'
-  const deferred = view?.nextSync && Date.parse(view.nextSync) > Date.now()
   const errorCode = action.error instanceof ApiError ? action.error.code : undefined
   const refreshResult = action.variables === 'refresh'
     ? action.isSuccess ? 'Refresh succeeded.'
@@ -88,135 +115,271 @@ export function EwelinkPanel({ property }: { property: Property }) {
           : 'Refresh failed.'
         : null
     : null
+  const quietStatus = view?.status === 'connected' || view?.status === 'partial'
   return <section aria-label="eWeLink Cloud">
     <div className="page-heading"><h1>eWeLink Cloud</h1>
-      <p role="status">{query.isError ? 'eWeLink status could not be loaded.'
-        : view ? statuses[view.status] ?? 'eWeLink could not synchronize.' : 'Loading eWeLink…'}</p>
-      {view && <p>Last attempt {view.lastAttempt ? formatMoment(view.lastAttempt, property.timeZone) : 'Unavailable'}</p>}
-      {view && <p>Last successful sync {view.lastSuccess ? formatMoment(view.lastSuccess, property.timeZone) : 'Unavailable'}</p>}
+      {(!view || !quietStatus || query.isError) && <p role="status">{query.isError ? 'eWeLink status could not be loaded.'
+        : view ? statuses[view.status] ?? 'eWeLink could not synchronize.' : 'Loading eWeLink…'}</p>}
+      {!!view?.devices.length && <p className="daikin-summary">{ewelinkSummary(view.devices)}</p>}
+      {view && connected && <p className="ewelink-sync"
+        title={view.lastAttempt ? `Последен опит ${formatMoment(view.lastAttempt, property.timeZone)}` : undefined}>
+        Синхронизирано {lastData(view.lastSuccess, property.timeZone)}
+        {view.nextSync && <> · следваща {lastData(view.nextSync, property.timeZone)}</>}
+        {view.status === 'partial' && <span className="daikin-chip" data-tone="warn" title={statuses.partial}>Частични данни</span>}
+      </p>}
     </div>
     {params.get('connect') === 'failed' && <p role="alert">eWeLink could not complete the connection or initial discovery.</p>}
     {params.get('connect') === 'success' && <p>eWeLink authorization completed.</p>}
-    {view?.manage && <div className="filters">
-      {(!connected || view.status === 'reauthorizationRequired') &&
-        <Button onClick={() => action.mutate('connect')} disabled={action.isPending}>
-          {connected ? 'Reconnect account' : 'Connect account'}
-        </Button>}
-      {connected && <>
-        <Button variant="outline" onClick={() => action.mutate('refresh')}
-          disabled={action.isPending || view.status === 'reauthorizationRequired'}>Force Refresh</Button>
-        <Button variant="outline" onClick={() => action.mutate('disconnect')} disabled={action.isPending}>Disconnect account</Button>
-      </>}
-      {deferred && view.nextSync && connected && <p>Next sync {formatMoment(view.nextSync, property.timeZone)}</p>}
-      {refreshResult && <p role={action.isError ? 'alert' : 'status'}>{refreshResult} {errorCode && statuses[errorCode]}</p>}
-      {action.isError && action.variables !== 'refresh' &&
-        <p role="alert">{errorCode && statuses[errorCode] || 'eWeLink account action failed.'}</p>}
-    </div>}
+    <div className="daikin-toolbar">
+      {!!view?.devices.length && <CardViewToggle view={cardView} onChange={setCardView} />}
+      {view?.manage && <div className="filters">
+        {(!connected || view.status === 'reauthorizationRequired') &&
+          <Button onClick={() => action.mutate('connect')} disabled={action.isPending}>
+            {connected ? 'Reconnect account' : 'Connect account'}
+          </Button>}
+        {connected && <>
+          <Button variant="outline" onClick={() => action.mutate('refresh')}
+            disabled={action.isPending || view.status === 'reauthorizationRequired'}>
+            <RefreshCw size={16} aria-hidden className={action.isPending && action.variables === 'refresh' ? 'daikin-spinner' : undefined} />
+            Force Refresh</Button>
+          <ActionMenu label="eWeLink account actions" items={[
+            { label: 'Disconnect account…', destructive: true, disabled: action.isPending, onSelect: () => setConfirmDisconnect(true) },
+          ]} />
+        </>}
+        {refreshResult && <p role={action.isError ? 'alert' : 'status'}>{refreshResult} {errorCode && statuses[errorCode]}</p>}
+        {action.isError && action.variables !== 'refresh' &&
+          <p role="alert">{errorCode && statuses[errorCode] || 'eWeLink account action failed.'}</p>}
+      </div>}
+    </div>
+    <ConfirmDialog open={confirmDisconnect} title="Disconnect the eWeLink account?" confirmLabel="Disconnect account" destructive
+      onCancel={() => setConfirmDisconnect(false)}
+      onConfirm={async () => { await action.mutateAsync('disconnect'); setConfirmDisconnect(false) }}
+      errorText={() => 'The eWeLink account could not be disconnected. Check the connection status and try again.'}>
+      <ul>
+        <li>Synchronization, electrical reporting and manual relay controls for every eWeLink device stop.</li>
+        <li>The stored eWeLink authorization is removed. Reconnecting requires signing in to eWeLink again.</li>
+        <li>Devices, room assignments, history and device settings are kept.</li>
+      </ul>
+    </ConfirmDialog>
     {preferences.error && <p className="muted" role="alert">{preferences.error}</p>}
     {!!view?.devices.length && <section className="room"><h2>Assigned devices</h2>
-      <DeviceCardOrder items={view.devices} group="assigned" preferences={preferences}>{device =>
-        <EwelinkCard device={device} property={property} assignable={false} />}</DeviceCardOrder>
+      <DeviceCardOrder items={view.devices} group="assigned" preferences={preferences} className="daikin-grid">{device =>
+        <EwelinkCard device={device} property={property} assignable={false} manage={!!view.manage}
+          detailed={cardView === 'detailed'} canConfigure={!!view.canConfigureConfirmation} />}</DeviceCardOrder>
     </section>}
     {!!view?.unassigned.length && <section className="room"><h2>Unassigned devices</h2>
-      <DeviceCardOrder items={view.unassigned} group="unassigned" preferences={preferences}>{device =>
-        <EwelinkCard device={device} property={property} assignable={!!view.manage} />}</DeviceCardOrder>
+      <DeviceCardOrder items={view.unassigned} group="unassigned" preferences={preferences} className="daikin-grid">{device =>
+        <EwelinkCard device={device} property={property} assignable={!!view.manage} manage={false}
+          detailed={cardView === 'detailed'} canConfigure={false} />}</DeviceCardOrder>
     </section>}
     {view?.manage && connected && !view.devices.length && !view.unassigned.length && <p>No eWeLink devices have been discovered.</p>}
   </section>
 }
 
-const EwelinkCard = memo(function EwelinkCard({ device, property, assignable }: {
-  device: EwelinkDevice; property: Property; assignable: boolean
+function tone(device: EwelinkDevice): StatusTone {
+  if (device.connectivity === 'offline') return 'offline'
+  return device.connectivity === 'online' && device.quality === 'fresh' ? 'ok' : 'stale'
+}
+
+function find(device: EwelinkDevice, metric: Metric): Reading | undefined {
+  const reading = device.measurements?.find(item => item.metric === metric)
+  return reading && reading.quality !== 'missing' && reading.number !== null ? reading : undefined
+}
+
+const shown = (reading: Reading) => formatReading({ ...reading, quality: 'fresh' })
+
+/** A reading the card should not present as current: stale by the app's threshold, or a cloud snapshot of an electrical value. */
+function lastKnown(device: EwelinkDevice, reading: Reading) {
+  const electrical = reading.metric === 'activePower' || reading.metric === 'voltage' || reading.metric === 'current'
+  return reading.quality !== 'fresh' || !!device.electricalReporting && electrical && !device.socketMetrics?.includes(reading.metric)
+}
+
+const EwelinkCard = memo(function EwelinkCard({ device, property, assignable, manage, detailed, canConfigure }: {
+  device: EwelinkDevice; property: Property; assignable: boolean; manage: boolean; detailed: boolean; canConfigure: boolean
 }) {
   const client = useQueryClient()
+  const invalidate = () => client.invalidateQueries({ queryKey: ['property', property.id, 'ewelink'] })
   const command = useMutation({
-    mutationFn: (on: boolean) => api.commandEwelinkRelay(property.id, device.id, on, !!device.requiresRelayConfirmation),
-    onSettled: () => client.invalidateQueries({ queryKey: ['property', property.id, 'ewelink'] }),
+    mutationFn: ({ on, confirmed }: { on: boolean; confirmed: boolean }) =>
+      api.commandEwelinkRelay(property.id, device.id, on, confirmed),
+    onSettled: invalidate,
   })
   const preference = useMutation({
     mutationFn: (enabled: boolean) => api.setEwelinkRelayWrites(property.id, device.id, enabled),
-    onSettled: () => client.invalidateQueries({ queryKey: ['property', property.id, 'ewelink'] }),
+    onSettled: invalidate,
   })
+  const confirmation = useMutation({
+    mutationFn: (required: boolean) => api.setDeviceConfirmation(property.id, device.deviceId!, required),
+    onSettled: invalidate,
+  })
+  const [asking, setAsking] = useState<boolean | null>(null)
+  const [askNoConfirmation, setAskNoConfirmation] = useState(false)
+  const [dismissed, setDismissed] = useState<string | null>(null)
   const result = command.data && command.data.id !== device.relayCommand?.id ? command.data : device.relayCommand
-  const commandStatus = command.isPending ? 'pending' : result?.status
-  const relayBlocked = result?.open || device.relayCommand?.open
-    ? 'Waiting for the next discovery to verify the previous command.'
-    : device.connectivity !== 'online' ? 'Relay controls require an online device.'
-      : device.relayQuality !== 'fresh' || device.relay === null ? 'Relay controls require a fresh reported state.'
-        : device.observedRelay != null && device.observedRelay !== device.relay
-          ? 'Waiting for HTTP discovery to reconcile the relay state.' : null
-  const commandDisabled = command.isPending || preference.isPending || !!relayBlocked
+  const own = !!result && result.id === command.data?.id
+  const flash = useOwnConfirmation(own && result?.status === 'confirmed' ? result.id : null)
+
   const controlStatus = device.relayControlStatus
+  const relay = relayState(device)
+  const relayBlocked = result?.open || device.relayCommand?.open
+    ? 'Изчаква следващата синхронизация да потвърди предишната команда.'
+    : device.relayQuality !== 'fresh' || device.relay === null ? 'Състоянието на релето не е прясно.'
+      : device.observedRelay != null && device.observedRelay !== device.relay
+        ? 'Изчаква синхронизацията да съгласува състоянието на релето.' : null
+  const writesOff = controlStatus === 'deviceDisabled' || controlStatus === 'globalDisabled'
+  const locked = !manage ? 'Само операторът на акаунта eWeLink може да управлява.'
+    : writesOff ? 'Управлението е изключено'
+      : controlStatus === 'awaitingDiscovery' ? controlLabels.awaitingDiscovery
+        : device.connectivity === 'offline' ? 'Устройството е офлайн'
+          : relayBlocked
+  const busy = command.isPending || !!result?.open
+  const offline = device.connectivity === 'offline'
+
   function setRelay(on: boolean) {
-    if (device.requiresRelayConfirmation &&
-      !window.confirm(`Confirm switching ${device.name} ${on ? 'ON' : 'OFF'}.`)) return
-    command.mutate(on)
+    if (device.requiresRelayConfirmation) setAsking(on)
+    else command.mutate({ on, confirmed: false })
   }
-  const reportedRelay = device.observedRelay ?? device.relay
-  const relay = reportedRelay === null ? 'Unavailable' : reportedRelay ? 'On' : 'Off'
+
+  const power = find(device, 'activePower')
+  const voltage = find(device, 'voltage')
+  const current = find(device, 'current')
+  const temperature = find(device, 'temperature')
+  const humidity = find(device, 'humidity')
+  const primary = power ?? temperature ?? humidity
+  const stale = !!primary && lastKnown(device, primary)
+  const newest = [...(device.measurements ?? []).map(item => item.observedAt), device.observedRelayAt, device.relayAt]
+    .filter((at): at is string => !!at).sort().at(-1) ?? device.seenAt
+
+  const code = command.error instanceof ApiError ? command.error.code : undefined
+  const feedback: Feedback | null = command.isPending ? null
+    : command.isError && dismissed !== `request:${command.submittedAt}` ? {
+      kind: 'error', key: `request:${command.submittedAt}`, retryDisabled: !!locked,
+      text: code && Object.hasOwn(relayErrors, code) ? relayErrors[code] : 'Командата не беше изпратена. Провери състоянието и опитай пак.',
+      detail: [command.variables?.on ? 'ON' : 'OFF', code, command.error instanceof Error ? command.error.message : null].filter(Boolean).join(' · '),
+      retry: () => setRelay(command.variables!.on) }
+    : result?.open ? { kind: 'waiting', text: 'Изпратено · чака потвърждение от следващата синхронизация.' }
+      : own && result?.status === 'failed' && dismissed !== result.id ? {
+        kind: 'error', key: result.id, retryDisabled: !!locked, text: 'eWeLink отказа командата.', detail: 'failed',
+        retry: () => setRelay(command.variables!.on) }
+        : own && result?.status === 'unverified' ? { kind: 'uncertain', text: 'Не е потвърдено: релето отчита друго състояние.' }
+          : flash ? { kind: 'success' } : null
+
+  const items: ActionMenuItem[] = [
+    ...(manage && (controlStatus === 'deviceDisabled' || controlStatus === 'enabled') ? [{
+      label: controlStatus === 'deviceDisabled' ? 'Разреши управление' : 'Забрани управление',
+      disabled: preference.isPending || command.isPending, onSelect: () => preference.mutate(controlStatus === 'deviceDisabled'),
+    }] : []),
+    ...(canConfigure && device.relayCapable && device.deviceId != null ? [{
+      label: 'Искай потвърждение при вкл./изкл.', checked: !!device.requiresRelayConfirmation, disabled: confirmation.isPending,
+      onSelect: () => device.requiresRelayConfirmation ? setAskNoConfirmation(true) : confirmation.mutate(true),
+    }] : []),
+  ]
   const supported = device.supportedMetrics ?? device.measurements?.map(reading => reading.metric) ?? []
-  const rows = measurementRows.filter(([metric]) => supported.includes(metric))
-  return <Card className="device-card">
-    <div className="device-card-top">
-      <h3>{device.name}</h3>
-      <Badge className={device.quality === 'stale' ? 'tone-warn' : device.connectivity === 'online' ? 'tone-good' : 'tone-neutral'}>
-        {humanize(device.quality === 'stale' ? 'stale' : device.connectivity)}
-      </Badge>
+
+  return <Card className="device-card daikin-card ewelink-card" data-offline={offline || undefined}
+    data-power={device.relayCapable && relay === false ? 'off' : undefined}>
+    <CardHead icon={<DeviceKindIcon kind={device.icon} />} name={device.name}
+      dot={<StatusDot tone={tone(device)} model={device.model} at={newest} timeZone={property.timeZone} />}>
+      {device.relayCapable && device.requiresRelayConfirmation &&
+        <span className="daikin-lock" role="img" aria-label="Иска потвърждение" title="Иска потвърждение"><ShieldCheck size={16} aria-hidden /></span>}
+      {items.length > 0 && <ActionMenu label={`Действия за ${device.name}`} items={items} />}
+      {device.relayCapable && <button type="button" className="daikin-power" aria-pressed={relay === true}
+        aria-label={`${relay ? 'Изключи' : 'Включи'} ${device.name}`} aria-busy={busy || undefined}
+        title={locked ?? (relay ? 'Изключи' : 'Включи')}
+        disabled={!!locked || relay === null || command.isPending || preference.isPending} onClick={() => setRelay(!relay)}>
+        {busy ? <Spinner size={20} /> : writesOff ? <Lock size={18} aria-hidden /> : <Power size={20} aria-hidden />}
+      </button>}
+    </CardHead>
+    {!device.relayCapable && <ReadOnlyChip />}
+    <ControlFeedback feedback={feedback} dismiss={setDismissed} />
+    {(confirmation.isError || preference.isError) && <p className="daikin-feedback" data-kind="error" role="alert">
+      {confirmation.isError ? 'Настройката за потвърждение не беше запазена.' : 'Управлението не беше променено. Опитай след текущата синхронизация.'}</p>}
+    {offline && <p className="ewelink-offline">Офлайн · последни данни {formatMoment(newest, property.timeZone)}</p>}
+    <div className="ewelink-values" data-stale={stale || undefined}>
+      {power ? <Value big tile={<TileIcon model={{ icon: 'power', tone: 'power' }} />} label="Активна мощност" text={shown(power)} />
+        : temperature ? <Value big tile={<TileIcon model={{ icon: 'thermometer', tone: 'temperature' }} />} label="Температура" text={shown(temperature)} />
+          : !humidity && <span className="muted">Няма данни за мощност</span>}
+      {stale && primary?.observedAt && <span className="daikin-chip" data-tone="warn"
+        title={`Последни данни ${formatMoment(primary.observedAt, property.timeZone)}`}>{ago(primary.observedAt)}</span>}
     </div>
-    {device.model && <p>{device.model}</p>}
-    <p>Cloud snapshot received {formatMoment(device.seenAt, property.timeZone)}</p>
-    {device.electricalReporting && <p className="muted">
-      {electricalStatuses[device.electricalReporting.status]}
-      {device.electricalReporting.providerCode != null && ` (CoolKit code ${device.electricalReporting.providerCode})`}
+    {(voltage || current || (temperature && humidity) || (!temperature && humidity)) && <p className="daikin-ambient" data-stale={stale || undefined}>
+      {voltage && <span title="Напрежение"><VoltageGlyph size={15} aria-hidden /> {shown(voltage)}</span>}
+      {current && <span title="Ток"><CurrentGlyph size={15} aria-hidden /> {shown(current)}</span>}
+      {humidity && <span title="Влажност"><Droplet size={15} aria-hidden /> {shown(humidity)}</span>}
     </p>}
-    {(device.hasRelay || rows.length > 0) && <dl className="device-readings">
-      {device.hasRelay && <div><dt>Relay</dt><dd>{relay}
-        {device.observedRelayAt ? <ReadingTime at={device.observedRelayAt} timeZone={property.timeZone}
-          label={device.observedRelayQuality === 'fresh' ? 'Live' : 'Last known'} />
-          : device.relay !== null && device.relayQuality === 'stale' && ' · Last known'}
-      </dd></div>}
-      {rows.map(([metric, label]) => {
-        const reading = device.measurements?.find(item => item.metric === metric)
-        const fromSocket = device.socketMetrics?.includes(metric)
-        const serverReceived = device.serverReceivedMetrics?.includes(metric)
-        const electricalSnapshot = device.electricalReporting && !fromSocket &&
-          (metric === 'activePower' || metric === 'voltage' || metric === 'current')
-        return <div key={metric}><dt>{label}</dt><dd>
-          {reading && reading.quality !== 'missing' && reading.number !== null ? <>
-            {formatReading(reading)}{(reading.quality === 'stale' || electricalSnapshot) && ' · Last known'}
-            {reading.observedAt && <ReadingTime at={reading.observedAt} timeZone={property.timeZone}
-              label={serverReceived ? (reading.quality === 'fresh' ? 'Live · Server received' : 'Server received')
-                : reading.quality === 'fresh' ? fromSocket ? 'Live' : 'Cloud snapshot' : undefined} />}
-          </> : 'Unavailable'}
-        </dd></div>
-      })}
-    </dl>}
-    {controlStatus === 'globalDisabled' && <p>Relay writes are disabled in the eWeLink backend configuration.</p>}
-    {controlStatus === 'awaitingDiscovery' && <p>Run discovery to verify this device’s relay protocol.</p>}
-    {controlStatus === 'unsupported' && <p>This device is read-only.</p>}
-    {controlStatus === 'deviceDisabled' && <p>Relay writes are off for this device. Enable them to allow manual ON/OFF commands.</p>}
-    {(controlStatus === 'deviceDisabled' || controlStatus === 'enabled') &&
-      <div className="filters">
-        <Button variant="outline" disabled={preference.isPending || command.isPending}
-          onClick={() => preference.mutate(controlStatus === 'deviceDisabled')}>
-          {controlStatus === 'deviceDisabled' ? 'Enable relay controls' : 'Disable relay controls'}
-        </Button>
-        {device.requiresRelayConfirmation && <p>Every command to this relay requires confirmation.</p>}
-        {preference.isError && <p role="alert">Could not update relay controls. Try again after the current sync or command finishes.</p>}
-      </div>}
-    {device.canWriteRelay && <div className="filters">
-      <Button variant="outline" disabled={commandDisabled || device.relay === true} onClick={() => setRelay(true)}>ON</Button>
-      <Button variant="outline" disabled={commandDisabled || device.relay === false} onClick={() => setRelay(false)}>OFF</Button>
-      {relayBlocked && <p>{relayBlocked}</p>}
-      {command.isError
-        ? <p role="alert">{command.error instanceof ApiError && command.error.code === 'commandPending'
-          ? 'Pending' : 'Failed to submit relay command. Check the reported state before trying again.'}</p>
-        : commandStatus && <p role="status">{humanize(commandStatus)}</p>}
-    </div>}
+    <ConfirmDialog open={asking !== null} title={`${asking ? 'Включи' : 'Изключи'} ${device.name}?`} confirmLabel={asking ? 'Включи' : 'Изключи'}
+      cancelLabel="Отказ" destructive={asking === false} onCancel={() => setAsking(null)}
+      onConfirm={async () => {
+        const on = asking!
+        setAsking(null)
+        command.mutate({ on, confirmed: true })
+      }}>
+      <p>Сега: {relay === null ? 'неизвестно' : relay ? 'включено' : 'изключено'}{power && ` · ${shown(power)}`}{stale && primary?.observedAt ? ` (${ago(primary.observedAt)})` : ''}</p>
+    </ConfirmDialog>
+    <ConfirmDialog open={askNoConfirmation} title="Без потвърждение?" confirmLabel="Продължи" cancelLabel="Отказ"
+      onCancel={() => setAskNoConfirmation(false)}
+      onConfirm={async () => { await confirmation.mutateAsync(false); setAskNoConfirmation(false) }}
+      errorText={() => 'Настройката не беше запазена. Само собственик на имота може да я промени.'}>
+      <p>Командите към {device.name} ще се изпълняват без потвърждение. Продължи?</p>
+    </ConfirmDialog>
     {assignable && <AssignHere property={property.id} assign={() => api.assignEwelink(property.id, device.id, null)} />}
+    <Details open={detailed} rows={[
+      ['Модел', device.model || '—'],
+      ['Облачна снимка', formatMoment(device.seenAt, property.timeZone)],
+      ...(device.hasRelay ? [['Реле', <RelayDetail key="relay" device={device} timeZone={property.timeZone} />] as [string, ReactNode]] : []),
+      ...measurementRows.filter(([metric]) => supported.includes(metric)).map(([metric, label]) =>
+        [label, <MeasurementDetail key={metric} device={device} metric={metric} timeZone={property.timeZone} />] as [string, ReactNode]),
+      ...(device.electricalReporting ? [['Отчитане на мощност', `${electricalStatuses[device.electricalReporting.status]}${
+        device.electricalReporting.providerCode != null ? ` (CoolKit code ${device.electricalReporting.providerCode})` : ''}`] as [string, ReactNode]] : []),
+      ...(controlStatus ? [['Управление', controlLabels[controlStatus] ?? controlStatus] as [string, ReactNode]] : []),
+      ...(device.relayCapable ? [['Потвърждение', device.requiresRelayConfirmation ? 'Иска се при всяко вкл./изкл.' : 'Не се иска']] as [string, ReactNode][] : []),
+      ...(result ? [['Последна команда', relayOutcomeLabels[result.status] ?? result.status]] as [string, ReactNode][] : []),
+    ]} />
   </Card>
 })
 
-function ReadingTime({ at, timeZone, label }: { at: string; timeZone: string; label?: string }) {
-  return <small className="muted"> · {label && `${label} · `}<time dateTime={at}>{formatMoment(at, timeZone)}</time></small>
+const relayOutcomeLabels: Record<string, string> = {
+  pending: 'Изпраща се', confirmed: 'Потвърдена', failed: 'Неуспешна', unverified: 'Непотвърдена',
+}
+
+const measurementRows = [
+  ['temperature', 'Температура'], ['humidity', 'Влажност'], ['activePower', 'Активна мощност'],
+  ['voltage', 'Напрежение'], ['current', 'Ток'], ['energy', 'Натрупана енергия'],
+] as const
+
+function Value({ tile, label, text, big }: { tile: ReactNode; label: string; text: string; big?: boolean }) {
+  return <div className="daikin-reading" title={label}>{tile}<span className="sr-only">{label}: </span>
+    <strong className={big ? 'daikin-big' : undefined}>{text}</strong></div>
+}
+
+function RelayDetail({ device, timeZone }: { device: EwelinkDevice; timeZone: string }) {
+  const reported = relayState(device)
+  return <>{reported === null ? '—' : reported ? 'Вкл.' : 'Изкл.'}
+    {device.observedRelayAt && <small className="muted"> · {device.observedRelayQuality === 'fresh' ? 'на живо' : 'последно известно'} · <time
+      dateTime={device.observedRelayAt}>{formatMoment(device.observedRelayAt, timeZone)}</time></small>}</>
+}
+
+function MeasurementDetail({ device, metric, timeZone }: { device: EwelinkDevice; metric: Metric; timeZone: string }) {
+  const reading = device.measurements?.find(item => item.metric === metric)
+  if (!reading || reading.quality === 'missing' || reading.number === null) return <>—</>
+  const live = device.socketMetrics?.includes(metric)
+  const server = device.serverReceivedMetrics?.includes(metric)
+  const provenance = [lastKnown(device, reading) ? 'последно известно' : live ? 'на живо' : 'облачна снимка', server && 'получено от сървъра']
+    .filter(Boolean).join(' · ')
+  return <>{shown(reading)}{reading.observedAt && <small className="muted"> · {provenance} · <time
+    dateTime={reading.observedAt}>{formatMoment(reading.observedAt, timeZone)}</time></small>}</>
+}
+
+/** True for a few seconds after this card's own command is confirmed. */
+function useOwnConfirmation(confirmedId: string | null) {
+  const [visible, setVisible] = useState(false)
+  const shownFor = useRef<string | null>(null)
+  useEffect(() => {
+    if (!confirmedId || shownFor.current === confirmedId) return
+    shownFor.current = confirmedId
+    setVisible(true)
+    const timer = setTimeout(() => setVisible(false), successMs)
+    return () => clearTimeout(timer)
+  }, [confirmedId])
+  return visible
 }

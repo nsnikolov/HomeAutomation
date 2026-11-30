@@ -7,6 +7,8 @@ export type ConfirmDialogProps = {
   /** Consequences shown above the actions. */
   children?: ReactNode
   confirmLabel: string
+  /** Defaults to Cancel; the cancel button is first, so it receives the initial focus. */
+  cancelLabel?: string
   /** Destructive actions use a warning style. */
   destructive?: boolean
   /** When set, the confirm button stays disabled until this exact text is typed. */
@@ -24,7 +26,7 @@ export type ConfirmDialogProps = {
  * Reusable confirmation modal for ordinary, destructive and typed confirmations. It traps focus, closes on Escape while idle,
  * restores focus to the opener, and ignores repeated submissions while the action runs.
  */
-export function ConfirmDialog({ open, title, children, confirmLabel, destructive = false, typedConfirmation, typedLabel,
+export function ConfirmDialog({ open, title, children, confirmLabel, cancelLabel = 'Cancel', destructive = false, typedConfirmation, typedLabel,
   onConfirm, onCancel, errorText, blocked = false }: ConfirmDialogProps) {
   const titleId = useId()
   const inputId = useId()
@@ -89,7 +91,7 @@ export function ConfirmDialog({ open, title, children, confirmLabel, destructive
       </label>}
       {error && <p role="alert" className="form-error">{error}</p>}
       <div className="monitor-actions dialog-actions">
-        <Button variant="ghost" type="button" disabled={pending} onClick={onCancel}>Cancel</Button>
+        <Button variant="ghost" type="button" disabled={pending} onClick={onCancel}>{cancelLabel}</Button>
         <Button type="button" className={destructive ? 'button-danger' : undefined} disabled={!matches || pending}
           onClick={() => void confirm()}>{pending ? 'Working…' : confirmLabel}</Button>
       </div>

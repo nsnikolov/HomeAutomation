@@ -1,284 +1,258 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
-import { expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError } from '../shared/api'
-import { EwelinkPanel } from './EwelinkPanel'
+import type { EwelinkDevice, EwelinkState } from '../shared/types'
+import { EwelinkPanel, ewelinkSummary, ewelinkViewKey } from './EwelinkPanel'
 
+// The relay command layer is always mocked: nothing here can reach eWeLink or a relay.
 const property = { id: 1, name: 'Fixture', timeZone: 'Europe/Sofia' }
+const now = () => new Date().toISOString()
+const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3600_000).toISOString()
 
-it('submits presence only while visible and distinguishes acceptance from live measurements', async () => {
-  const time = '2026-11-23T08:00:00Z'
-  const status = vi.spyOn(api, 'ewelink').mockResolvedValue({
-    status: 'connected', manage: false, lastSuccess: time, nextSync: null, unassigned: [],
-    canViewLiveElectrical: true,
-    devices: [{ id: 'relay', name: 'Boiler', model: 'PSF-X67', roomId: 1, connectivity: 'online',
-      seenAt: time, quality: 'fresh', hasRelay: true, relay: false, relayAt: time, relayQuality: 'fresh',
-      electricalReporting: { status: 'awaitingReport' }, measurements: [
-        { metric: 'activePower', unit: 'W', observedAt: time, number: 0, flag: null, code: null, quality: 'fresh' },
-      ] }],
+function relay(patch: Partial<EwelinkDevice> = {}): EwelinkDevice {
+  const time = now()
+  return {
+    id: 'inverter', name: 'Inverter In', model: 'PSF-X67', roomId: null, connectivity: 'online', seenAt: time, quality: 'fresh',
+    hasRelay: true, relay: true, relayAt: time, relayQuality: 'fresh', relayCapable: true, canWriteRelay: true,
+    relayControlStatus: 'enabled', requiresRelayConfirmation: true, deviceId: 679, icon: 'inverterIn',
+    measurements: [
+      { metric: 'activePower', unit: 'W', observedAt: time, number: 500, flag: null, code: null, quality: 'fresh' },
+      { metric: 'voltage', unit: 'V', observedAt: time, number: 231, flag: null, code: null, quality: 'fresh' },
+      { metric: 'current', unit: 'A', observedAt: time, number: 2.2, flag: null, code: null, quality: 'fresh' },
+    ],
+    ...patch,
+  }
+}
+
+function state(devices: EwelinkDevice[], patch: Partial<EwelinkState> = {}): EwelinkState {
+  return { status: 'connected', manage: true, lastSuccess: now(), nextSync: hoursAgo(-0.1), devices, unassigned: [],
+    canConfigureConfirmation: true, ...patch }
+}
+
+function view() {
+  return render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <MemoryRouter><EwelinkPanel property={property} /></MemoryRouter></QueryClientProvider>)
+}
+
+let command: ReturnType<typeof vi.spyOn>
+beforeEach(() => {
+  command = vi.spyOn(api, 'commandEwelinkRelay').mockResolvedValue({ id: 'c1', status: 'confirmed', open: false })
+  vi.spyOn(api, 'devicePreferences').mockResolvedValue({ order: {}, hidden: [] })
+  vi.spyOn(api, 'prepareEwelinkElectricalViewer').mockResolvedValue(async () => {})
+})
+afterEach(() => {
+  vi.restoreAllMocks()
+  localStorage.clear()
+})
+
+describe('relay confirmation', () => {
+  it('asks before a command to a device that requires confirmation; Отказ and Esc send nothing', async () => {
+    vi.spyOn(api, 'ewelink').mockResolvedValue(state([relay()]))
+    view()
+    const power = await screen.findByRole('button', { name: 'Изключи Inverter In' })
+    expect(power).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('img', { name: 'Иска потвърждение' })).toBeInTheDocument()
+
+    fireEvent.click(power)
+    let dialog = screen.getByRole('dialog', { name: 'Изключи Inverter In?' })
+    expect(dialog).toHaveTextContent('Сега: включено · 500 W')
+    expect(within(dialog).getByRole('button', { name: 'Отказ' })).toHaveFocus()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Отказ' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+    fireEvent.click(power)
+    dialog = screen.getByRole('dialog', { name: 'Изключи Inverter In?' })
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(command).not.toHaveBeenCalled()
+
+    fireEvent.click(power)
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Изключи' }))
+    await waitFor(() => expect(command).toHaveBeenCalledExactlyOnceWith(1, 'inverter', false, true))
   })
-  const send = vi.fn(async (_active: boolean) => {})
-  const prepare = vi.spyOn(api, 'prepareEwelinkElectricalViewer').mockResolvedValue(send)
-  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
-  try {
+
+  it('switches an exempt device (the boiler) at once, unconfirmed, with the same feedback', async () => {
+    vi.spyOn(api, 'ewelink').mockResolvedValue(state([relay({ id: 'boiler', name: 'Boiler', icon: 'boiler', relay: false,
+      requiresRelayConfirmation: false })]))
+    view()
+    fireEvent.click(await screen.findByRole('button', { name: 'Включи Boiler' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    await waitFor(() => expect(command).toHaveBeenCalledExactlyOnceWith(1, 'boiler', true, false))
+    expect(await screen.findByText('Потвърдено')).toBeInTheDocument()
+    expect(screen.queryByText('Confirmed')).not.toBeInTheDocument()
+    expect(screen.queryByRole('img', { name: 'Иска потвърждение' })).not.toBeInTheDocument()
+  })
+
+  it('shows an error with Опитай пак that asks for confirmation again', async () => {
+    command.mockRejectedValueOnce(new ApiError(409, 'relayUnavailable'))
+    vi.spyOn(api, 'ewelink').mockResolvedValue(state([relay()]))
+    view()
+    fireEvent.click(await screen.findByRole('button', { name: 'Изключи Inverter In' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Изключи' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Релето не е достъпно с прясно състояние.')
+    fireEvent.click(within(alert).getByRole('button', { name: 'Опитай пак' }))
+    expect(screen.getByRole('dialog', { name: 'Изключи Inverter In?' })).toBeInTheDocument()
+    expect(command).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('confirmation setting', () => {
+  it('asks before turning confirmation off and turns it on at once', async () => {
+    const set = vi.spyOn(api, 'setDeviceConfirmation').mockResolvedValue({ id: 679 })
+    vi.spyOn(api, 'ewelink').mockResolvedValue(state([relay(), relay({ id: 'boiler', name: 'Boiler', deviceId: 681,
+      requiresRelayConfirmation: false })]))
+    view()
+    fireEvent.click(await screen.findByRole('button', { name: 'Действия за Inverter In' }))
+    const toggle = screen.getByRole('menuitemcheckbox', { name: /Искай потвърждение при вкл\./ })
+    expect(toggle).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(toggle)
+    const dialog = screen.getByRole('dialog', { name: 'Без потвърждение?' })
+    expect(dialog).toHaveTextContent('Командите към Inverter In ще се изпълняват без потвърждение. Продължи?')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Отказ' }))
+    expect(set).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Действия за Inverter In' }))
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: /Искай потвърждение/ }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Продължи' }))
+    await waitFor(() => expect(set).toHaveBeenCalledExactlyOnceWith(1, 679, false))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Действия за Boiler' }))
+    const off = screen.getByRole('menuitemcheckbox', { name: /Искай потвърждение/ })
+    expect(off).toHaveAttribute('aria-checked', 'false')
+    fireEvent.click(off)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    await waitFor(() => expect(set).toHaveBeenLastCalledWith(1, 681, true))
+  })
+
+  it('offers the setting only to an Owner and keeps relay writes in the same menu', async () => {
+    const writes = vi.spyOn(api, 'setEwelinkRelayWrites').mockResolvedValue(undefined)
+    vi.spyOn(api, 'ewelink').mockResolvedValue(state([relay({ relayControlStatus: 'deviceDisabled', canWriteRelay: false })],
+      { canConfigureConfirmation: false }))
+    view()
+    const power = await screen.findByRole('button', { name: 'Изключи Inverter In' })
+    expect(power).toBeDisabled()
+    expect(power).toHaveAttribute('title', 'Управлението е изключено')
+    expect(power.querySelector('.lucide-lock')).toBeInTheDocument()
+    expect(screen.queryByText(/Relay writes are off/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Действия за Inverter In' }))
+    expect(screen.queryByRole('menuitemcheckbox')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Разреши управление' }))
+    await waitFor(() => expect(writes).toHaveBeenCalledExactlyOnceWith(1, 'inverter', true))
+  })
+})
+
+describe('card states', () => {
+  it('mutes four-hour-old values with a yellow age chip and a local-time tooltip', async () => {
+    const old = hoursAgo(4.2)
+    vi.spyOn(api, 'ewelink').mockResolvedValue(state([relay({ measurements: [
+      { metric: 'activePower', unit: 'W', observedAt: old, number: 349, flag: null, code: null, quality: 'stale' },
+      { metric: 'voltage', unit: 'V', observedAt: old, number: 229, flag: null, code: null, quality: 'stale' },
+    ] })]))
+    view()
+    const chip = await screen.findByText('преди 4 ч')
+    expect(chip).toHaveAttribute('data-tone', 'warn')
+    expect(chip.getAttribute('title')).toMatch(/^Последни данни /)
+    expect(chip.getAttribute('title')).not.toMatch(/UTC|T\d\d:|Z$/)
+    expect(chip.closest('.ewelink-values')).toHaveAttribute('data-stale', 'true')
+    expect(screen.queryByText(/Cloud snapshot received/)).not.toBeInTheDocument()
+  })
+
+  it('shows a read-only sensor without a power button', async () => {
+    const time = now()
+    vi.spyOn(api, 'ewelink').mockResolvedValue(state([relay({ id: 'thr', name: 'THR pipe heater', model: 'THR320D', icon: 'pipeHeater',
+      relayCapable: false, canWriteRelay: false, relayControlStatus: 'unsupported', requiresRelayConfirmation: true, measurements: [
+        { metric: 'temperature', unit: '°C', observedAt: time, number: 4.5, flag: null, code: null, quality: 'fresh' },
+        { metric: 'humidity', unit: '%', observedAt: time, number: 81, flag: null, code: null, quality: 'fresh' },
+      ] })]))
+    view()
+    const card = (await screen.findByRole('heading', { name: 'THR pipe heater' })).closest('.ewelink-card') as HTMLElement
+    expect(within(card).getByText('Само наблюдение')).toBeInTheDocument()
+    expect(within(card).queryByRole('button', { name: /Включи|Изключи/ })).not.toBeInTheDocument()
+    expect(within(card).queryByRole('img', { name: 'Иска потвърждение' })).not.toBeInTheDocument()
+    expect(within(card).getByText('4.5 °C', { selector: 'strong' })).toBeInTheDocument()
+    expect(card.querySelector('.daikin-ambient')).toHaveTextContent('81%')
+  })
+
+  it('locks an offline relay and says since when its data is', async () => {
+    vi.spyOn(api, 'ewelink').mockResolvedValue(state([relay({ id: 'pump', name: 'Heatpump', icon: 'heatPump', connectivity: 'offline',
+      quality: 'stale', relay: false })]))
+    view()
+    const power = await screen.findByRole('button', { name: 'Включи Heatpump' })
+    expect(power).toBeDisabled()
+    expect(power).toHaveAttribute('title', 'Устройството е офлайн')
+    expect(screen.getByText(/^Офлайн · последни данни/)).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: /^Офлайн/ })).toHaveAttribute('data-tone', 'offline')
+    expect(power.closest('.ewelink-card')).toHaveAttribute('data-offline', 'true')
+  })
+
+  it('moves model, snapshot and electrical reporting details into Детайли and opens them in Подробно', async () => {
+    vi.spyOn(api, 'ewelink').mockResolvedValue(state([relay({ electricalReporting: { status: 'deviceUnavailable', providerCode: 504 } })]))
+    view()
+    const details = (await screen.findByText('Детайли')).closest('details')!
+    expect(details).not.toHaveAttribute('open')
+    expect(within(details).getByText('PSF-X67')).toBeInTheDocument()
+    expect(within(details).getByText(/не отговори за отчитане на мощност.*CoolKit code 504/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Подробно' }))
+    expect(details).toHaveAttribute('open')
+    expect(localStorage.getItem(ewelinkViewKey)).toBe('detailed')
+  })
+})
+
+describe('page', () => {
+  it('summarizes the devices, shows the sync line and a partial-inventory chip', async () => {
+    vi.spyOn(api, 'ewelink').mockResolvedValue(state([relay(), relay({ id: 'b', name: 'Boiler', relay: false }),
+      relay({ id: 'p', name: 'Heatpump', connectivity: 'offline', relay: false })], { status: 'partial' }))
+    view()
+    expect(await screen.findByText('2 онлайн · 1 офлайн · 1 включени')).toBeInTheDocument()
+    expect(screen.getByText(/^Синхронизирано \d\d:\d\d/)).toHaveTextContent(/· следваща \d\d:\d\d/)
+    expect(screen.getByText('Частични данни')).toHaveAttribute('title', 'eWeLink returned a partial inventory.')
+    expect(ewelinkSummary([])).toBe('0 онлайн · 0 офлайн · 0 включени')
+  })
+
+  it('keeps Force Refresh as a button and asks before disconnecting from the account menu', async () => {
+    const update = vi.spyOn(api, 'updateEwelink').mockResolvedValue(undefined)
+    vi.spyOn(api, 'ewelink').mockResolvedValue(state([relay()]))
+    view()
+    expect(await screen.findByRole('button', { name: 'Force Refresh' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Disconnect account' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'eWeLink account actions' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Disconnect account…' }))
+    const dialog = screen.getByRole('dialog', { name: 'Disconnect the eWeLink account?' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(update).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'eWeLink account actions' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Disconnect account…' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Disconnect account' }))
+    await waitFor(() => expect(update).toHaveBeenCalledExactlyOnceWith(1, 'disconnect'))
+  })
+
+  it('submits viewer presence only while visible', async () => {
+    const send = vi.fn(async (_active: boolean) => {})
+    vi.mocked(api.prepareEwelinkElectricalViewer).mockResolvedValue(send)
+    vi.spyOn(api, 'ewelink').mockResolvedValue(state([relay({ electricalReporting: { status: 'awaitingReport' } })],
+      { canViewLiveElectrical: true }))
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
     const page = view()
-    expect(await screen.findByText('Electrical reporting accepted. Waiting for a measurement change.')).toBeInTheDocument()
-    expect(screen.getByText('Active power').nextElementSibling).toHaveTextContent(/0 W.*Last known/)
     await waitFor(() => expect(send.mock.calls).toEqual([[true]]))
     visibility.mockReturnValue('hidden')
     fireEvent(document, new Event('visibilitychange'))
     await waitFor(() => expect(send.mock.calls).toEqual([[true], [false]]))
-    visibility.mockReturnValue('visible')
-    fireEvent(document, new Event('visibilitychange'))
-    await waitFor(() => expect(send.mock.calls).toEqual([[true], [false], [true]]))
     page.unmount()
-    await waitFor(() => expect(send.mock.calls).toEqual([[true], [false], [true], [false]]))
-    expect(prepare).toHaveBeenCalledExactlyOnceWith(1, expect.any(String))
-  } finally {
-    status.mockRestore()
-    prepare.mockRestore()
-    visibility.mockRestore()
-  }
-})
-
-it('shows background collection status without the page activating reporting', async () => {
-  const time = '2026-11-26T08:00:00Z'
-  const device = { name: 'Boiler', model: 'PSF-X67', roomId: 1, connectivity: 'online' as const,
-    seenAt: time, quality: 'fresh' as const, hasRelay: true, relay: false, relayAt: time, relayQuality: 'fresh' as const }
-  const status = vi.spyOn(api, 'ewelink').mockResolvedValue({
-    status: 'connected', manage: true, lastSuccess: time, nextSync: null, unassigned: [], canViewLiveElectrical: false,
-    devices: [
-      { ...device, id: 'scheduled', electricalReporting: { status: 'scheduledCollection' } },
-      { ...device, id: 'unavailable', name: 'Pump', electricalReporting: { status: 'deviceUnavailable', providerCode: 504 } },
-    ],
+    expect(api.prepareEwelinkElectricalViewer).toHaveBeenCalledExactlyOnceWith(1, expect.any(String))
   })
-  const prepare = vi.spyOn(api, 'prepareEwelinkElectricalViewer')
-  try {
+
+  it('offers Assign here only on unassigned cards', async () => {
+    const assign = vi.spyOn(api, 'assignEwelink').mockResolvedValue(undefined)
+    vi.spyOn(api, 'ewelink').mockResolvedValue(state([relay()], { unassigned: [relay({ id: 'new', name: 'New relay' })] }))
     view()
-    expect(await screen.findByText(/Background collection is on/)).toBeInTheDocument()
-    expect(screen.getByText(/did not respond to electrical reporting.*CoolKit code 504/)).toBeInTheDocument()
-    expect(prepare).not.toHaveBeenCalled()
-  } finally {
-    status.mockRestore()
-    prepare.mockRestore()
-  }
-})
-
-it('distinguishes live measurements from last-known values and retains their timestamps', async () => {
-  const time = '2026-11-23T08:00:00Z'
-  const status = vi.spyOn(api, 'ewelink').mockResolvedValue({
-    status: 'connected', manage: false, lastSuccess: time, nextSync: null, unassigned: [],
-    devices: [{ id: 'relay', name: 'Boiler', model: 'PSF-X67', roomId: 1, connectivity: 'online',
-      seenAt: time, quality: 'fresh', hasRelay: true, relay: false, relayAt: time, relayQuality: 'fresh',
-      socketMetrics: ['activePower', 'voltage'], serverReceivedMetrics: ['activePower'], measurements: [
-        { metric: 'activePower', unit: 'W', observedAt: time, number: 54.2, flag: null, code: null, quality: 'fresh' },
-        { metric: 'voltage', unit: 'V', observedAt: time, number: 230, flag: null, code: null, quality: 'stale' },
-      ] }],
-  })
-  const trace = vi.spyOn(console, 'info').mockImplementation(() => {})
-  try {
-    view('/?ewelinkDiagnostics=1')
-    expect((await screen.findByText('Active power')).nextElementSibling).toHaveTextContent(/54.2.*Live.*Server received/)
-    expect(screen.getByText('Voltage').nextElementSibling).toHaveTextContent(/230.*Last known/)
-    expect(screen.getByText('Active power').nextElementSibling?.querySelector('time')).toHaveAttribute('dateTime', time)
-    expect(trace).toHaveBeenCalledExactlyOnceWith('eWeLink React trace', {
-      cards: 1, electricalRows: 2, liveRows: 1, waitingDevices: 0,
-    })
-  } finally {
-    status.mockRestore()
-    trace.mockRestore()
-  }
-})
-
-it('explains per-device opt-in and reveals commands only after the preference is saved', async () => {
-  const time = '2026-11-23T08:00:00Z'
-  let enabled = false
-  const status = vi.spyOn(api, 'ewelink').mockImplementation(async () => ({
-    status: 'connected', manage: false, lastSuccess: time, nextSync: null, unassigned: [],
-    devices: [{ id: 'relay', name: 'Boiler', model: 'PSF-X67', roomId: 1, connectivity: 'online',
-      seenAt: time, quality: 'fresh', hasRelay: true, relay: false, relayAt: time, relayQuality: 'fresh',
-      canWriteRelay: enabled, relayControlStatus: enabled ? 'enabled' : 'deviceDisabled' }],
-  }))
-  const save = vi.spyOn(api, 'setEwelinkRelayWrites').mockImplementation(async (_, __, value) => { enabled = value })
-  const actuator = vi.spyOn(api, 'commandEwelinkRelay')
-  try {
-    view()
-    expect(await screen.findByText(/Relay writes are off for this device/)).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'ON' })).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Enable relay controls' }))
-    expect(await screen.findByRole('button', { name: 'ON' })).toBeEnabled()
-    expect(screen.getByRole('button', { name: 'Disable relay controls' })).toBeEnabled()
-    expect(save).toHaveBeenCalledExactlyOnceWith(1, 'relay', true)
-    expect(actuator).not.toHaveBeenCalled()
-  } finally {
-    status.mockRestore()
-    save.mockRestore()
-    actuator.mockRestore()
-  }
-})
-
-it('requires confirmation for each protected relay command and preserves reported state during submission', async () => {
-  const time = '2026-11-23T08:00:00Z'
-  const status = vi.spyOn(api, 'ewelink').mockResolvedValue({
-    status: 'connected', manage: false, lastSuccess: time, nextSync: null, unassigned: [],
-    devices: [{ id: 'relay', name: 'Inverter In', model: 'PSF-X67', roomId: 1, connectivity: 'online',
-      seenAt: time, quality: 'fresh', hasRelay: true, relay: false, relayAt: time, relayQuality: 'fresh',
-      canWriteRelay: true, requiresRelayConfirmation: true }],
-  })
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
-  type Result = Awaited<ReturnType<typeof api.commandEwelinkRelay>>
-  let resolve!: (value: Result) => void
-  const result = new Promise<Result>(complete => { resolve = complete })
-  const command = vi.spyOn(api, 'commandEwelinkRelay').mockReturnValue(result)
-  try {
-    view()
-    const on = await screen.findByRole('button', { name: 'ON' })
-    fireEvent.click(on)
-    expect(command).not.toHaveBeenCalled()
-    fireEvent.click(on)
-    expect(await screen.findByText('Pending')).toBeInTheDocument()
-    expect(command).toHaveBeenCalledExactlyOnceWith(1, 'relay', true, true)
-    expect(on).toBeDisabled()
-    expect(screen.getByText('Relay').nextElementSibling).toHaveTextContent('Off')
-    resolve({ id: 'audit', status: 'unverified', open: true })
-    expect(await screen.findByText('Unverified')).toBeInTheDocument()
-    expect(on).toBeDisabled()
-  } finally {
-    status.mockRestore()
-    confirm.mockRestore()
-    command.mockRestore()
-  }
-})
-
-it.each([
-  [null, 'succeeded'],
-  [new ApiError(429, 'syncDeferred'), 'deferred'],
-  [new ApiError(429, 'quotaExceeded'), 'rate-limited'],
-  [new ApiError(503, 'unavailable'), 'failed'],
-] as const)('reports Force Refresh as %s with the expected outcome %s', async (error, outcome) => {
-  const status = vi.spyOn(api, 'ewelink').mockResolvedValue({
-    status: 'connected', manage: true, lastSuccess: '2026-11-23T08:00:00Z', lastAttempt: '2026-11-23T08:10:00Z',
-    nextSync: '2099-11-23T08:20:00Z', devices: [], unassigned: [],
-  })
-  const refresh = vi.spyOn(api, 'updateEwelink').mockImplementation(async () => {
-    if (error) throw error
-  })
-  try {
-    view()
-    const button = await screen.findByRole('button', { name: 'Force Refresh' })
-    expect(button).toBeEnabled()
-    expect(screen.getByText(/^Last attempt/)).toBeInTheDocument()
-    expect(screen.getByText(/^Last successful sync/)).toBeInTheDocument()
-    fireEvent.click(button)
-    expect(await screen.findByText(new RegExp(`^Refresh ${outcome}`))).toBeInTheDocument()
-    expect(refresh).toHaveBeenCalledExactlyOnceWith(1, 'refresh')
-  } finally {
-    status.mockRestore()
-    refresh.mockRestore()
-  }
-})
-
-function view(path = '/') {
-  return render(<QueryClientProvider client={new QueryClient()}>
-    <MemoryRouter initialEntries={[path]}><EwelinkPanel property={property} /></MemoryRouter>
-  </QueryClientProvider>)
-}
-
-it('shows the automatic OAuth outcome without a local completion action', async () => {
-  const status = vi.spyOn(api, 'ewelink').mockResolvedValue({
-    status: 'connected', manage: true, lastSuccess: null, nextSync: null, devices: [], unassigned: [],
-  })
-  try {
-    view('/properties/1/ewelink?connect=success')
-    expect(await screen.findByRole('button', { name: 'Disconnect account' })).toBeInTheDocument()
-    expect(screen.getByText('eWeLink authorization completed.')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Finish connecting' })).not.toBeInTheDocument()
-  } finally {
-    status.mockRestore()
-  }
-})
-
-it('shows the approval boundary and hides account actions without configuration', async () => {
-  const status = vi.spyOn(api, 'ewelink').mockResolvedValue({
-    status: 'notConfigured', manage: false, lastSuccess: null, nextSync: null, devices: [], unassigned: [],
-  })
-  try {
-    view()
-    expect(await screen.findByText(/needs approved Developer credentials/)).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Connect account' })).not.toBeInTheDocument()
-  } finally { status.mockRestore() }
-})
-
-it('shows offline and last-known state without offering physical controls', async () => {
-  const timestamp = '2026-11-22T12:00:00Z'
-  const status = vi.spyOn(api, 'ewelink').mockResolvedValue({
-    status: 'partial', manage: false, lastSuccess: timestamp, nextSync: null, unassigned: [],
-    devices: [{ id: 'fixture', name: 'Test relay', model: 'Fixture', roomId: 1, connectivity: 'offline',
-      seenAt: timestamp, quality: 'fresh', hasRelay: true, relay: true, relayAt: timestamp, relayQuality: 'stale',
-      supportedMetrics: ['temperature', 'humidity', 'activePower'],
-      measurements: [
-        { metric: 'temperature', unit: '°C', number: 12.9, flag: null, code: null, observedAt: timestamp, quality: 'stale' },
-        { metric: 'activePower', unit: 'W', number: 200, flag: null, code: null, observedAt: timestamp, quality: 'stale' },
-      ],
-    }],
-  })
-  try {
-    view()
-    expect(await screen.findByRole('heading', { name: 'Test relay' })).toBeInTheDocument()
-    expect(screen.getByText('Offline')).toBeInTheDocument()
-    expect(screen.getByText('On · Last known')).toBeInTheDocument()
-    expect(screen.getByText('12.9 °C · Last known')).toBeInTheDocument()
-    expect(screen.getByText('200 W · Last known')).toBeInTheDocument()
-    expect(screen.getByText('Relative humidity').nextElementSibling).toHaveTextContent('Unavailable')
-    expect(screen.queryByText('Energy today')).not.toBeInTheDocument()
-    expect(screen.queryByText('Cumulative energy')).not.toBeInTheDocument()
-    expect(screen.queryByText('Voltage')).not.toBeInTheDocument()
-    expect(screen.queryByRole('button')).not.toBeInTheDocument()
-  } finally { status.mockRestore() }
-})
-
-it.each([true, false])('shows only capabilities on a device with relay support set to %s', async hasRelay => {
-  const status = vi.spyOn(api, 'ewelink').mockResolvedValue({
-    status: 'connected', manage: false, lastSuccess: null, nextSync: null, unassigned: [],
-    devices: [{ id: 'fixture', name: 'Basic device', model: '', roomId: 1, connectivity: 'online',
-      seenAt: '2026-11-22T12:00:00Z', quality: 'fresh', hasRelay, relay: hasRelay ? false : null,
-      relayAt: null, relayQuality: hasRelay ? 'fresh' : 'missing', supportedMetrics: [], measurements: [] }],
-  })
-  try {
-    view()
-    expect(await screen.findByRole('heading', { name: 'Basic device' })).toBeInTheDocument()
-    expect(screen.getByText('Online')).toBeInTheDocument()
-    const rows = screen.queryAllByRole('term')
-    expect(rows.map(row => row.textContent)).toEqual(hasRelay ? ['Relay'] : [])
-  } finally { status.mockRestore() }
-})
-
-it('offers Assign here only on unassigned cards and no inline room controls', async () => {
-  const time = '2026-11-27T08:00:00Z'
-  const device = { name: 'Boiler', model: 'PSF-X67', roomId: 1, connectivity: 'online' as const,
-    seenAt: time, quality: 'fresh' as const, hasRelay: true, relay: false, relayAt: time, relayQuality: 'fresh' as const }
-  const status = vi.spyOn(api, 'ewelink').mockResolvedValue({
-    status: 'connected', manage: true, lastSuccess: time, nextSync: null, canViewLiveElectrical: false,
-    devices: [{ ...device, id: 'here' }], unassigned: [{ ...device, id: 'new', name: 'Pump', roomId: null }],
-  })
-  const rooms = vi.spyOn(api, 'rooms')
-  const assign = vi.spyOn(api, 'assignEwelink').mockResolvedValue(undefined)
-  try {
-    view()
-    const unassigned = (await screen.findByRole('heading', { name: 'Unassigned devices' })).closest('section')!
-    const button = within(unassigned).getByRole('button', { name: 'Assign here' })
+    const button = await screen.findByRole('button', { name: 'Assign here' })
     expect(screen.getAllByRole('button', { name: 'Assign here' })).toHaveLength(1)
+    expect(screen.getByRole('heading', { name: 'New relay' }).closest('.ewelink-card')).toContainElement(button)
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Save room' })).not.toBeInTheDocument()
-    expect(rooms).not.toHaveBeenCalled()
-    const reads = status.mock.calls.length
     fireEvent.click(button)
     await waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith(1, 'new', null))
-    await waitFor(() => expect(status.mock.calls.length).toBeGreaterThan(reads))
-  } finally {
-    status.mockRestore()
-    rooms.mockRestore()
-    assign.mockRestore()
-  }
+  })
 })

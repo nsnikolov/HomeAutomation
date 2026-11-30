@@ -140,8 +140,9 @@ export const api = {
   },
   assignEwelink: (id: number, device: string, roomId: number | null) =>
     providerAction<void>('ewelink', id, `devices/${device}/assign`, { roomId }),
-  commandEwelinkRelay: (id: number, device: string, on: boolean, confirmedProtected: boolean) =>
-    providerAction<EwelinkRelayOutcome>('ewelink', id, `devices/${device}/relay`, { on, confirmedProtected }),
+  /** `confirmed` is true only after the operator accepted the confirmation dialog; the server refuses unconfirmed commands to devices that require it. */
+  commandEwelinkRelay: (id: number, device: string, on: boolean, confirmed: boolean) =>
+    providerAction<EwelinkRelayOutcome>('ewelink', id, `devices/${device}/relay`, { on, confirmed }),
   setEwelinkRelayWrites: (id: number, device: string, enabled: boolean) =>
     providerAction<void>('ewelink', id, `devices/${device}/relay-preference`, { enabled }),
   tuya: (id: number, signal?: AbortSignal) => request<TuyaState>(`/tuya/${id}`, { signal }),
@@ -174,6 +175,9 @@ export const api = {
   updateRoom: (id: number, room: number, body: { name: string; description: string | null }) =>
     logicalPost<{ id: number }>(`/properties/${id}/room-management/${room}`, body, 'PUT'),
   deleteRoom: (id: number, room: number) => logicalPost<{ id: number }>(`/properties/${id}/room-management/${room}`, null, 'DELETE'),
+  /** Owner only: whether manual ON/OFF commands to the device need a confirmation. */
+  setDeviceConfirmation: (id: number, device: number, requireConfirmation: boolean) =>
+    logicalPost<{ id: number }>(`/properties/${id}/devices/${device}/confirmation`, { requireConfirmation }, 'PUT'),
   renameDevice: (id: number, device: number, displayName: string | null) =>
     logicalPost<{ id: number }>(`/properties/${id}/devices/${device}/name`, { displayName }, 'PUT'),
   setDeviceRoom: (id: number, device: number, roomId: number | null) =>

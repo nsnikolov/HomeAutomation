@@ -20,6 +20,25 @@ export function emptyRule(): AlertRuleInput {
   }
 }
 
+const minutesToSeconds = (value: string) => Math.max(0, Math.round(Number(value) * 60) || 0)
+
+/**
+ * Hysteresis is entered as a margin X and stored as the existing recovery threshold: threshold − X for “above”, threshold + X
+ * for “below”. An empty or zero margin clears it (the rule closes on the threshold itself).
+ */
+export function recoveryFor(operator: ConditionOperator, threshold: number | null | undefined, margin: string) {
+  const value = Number(margin)
+  if (margin === '' || !Number.isFinite(value) || value <= 0 || threshold == null) return null
+  return operator.startsWith('greater') ? threshold - value : threshold + value
+}
+
+export function hysteresisText(operator: ConditionOperator, threshold: number, recovery: number | null | undefined, unit: string | null | undefined) {
+  const above = operator.startsWith('greater')
+  const opens = `${above ? (operator === 'greaterThan' ? '>' : '≥') : (operator === 'lessThan' ? '<' : '≤')} ${threshold}${unit ? ` ${unit}` : ''}`
+  const closes = `${above ? '<' : '>'} ${recovery ?? threshold}${unit ? ` ${unit}` : ''}`
+  return `Отваря при ${opens}, затваря при ${closes}.`
+}
+
 /** Problems the editor can explain before asking the server, which validates everything again. */
 export function validateRule(input: AlertRuleInput): string[] {
   const errors: string[] = []
@@ -56,6 +75,9 @@ export function RuleEditor({ property, catalog, initial, ruleId, revision, onSav
   const [shownErrors, setShownErrors] = useState<string[]>([])
   const [preview, setPreview] = useState<AlertRulePreview | null>(null)
   const index = useMemo(() => signalIndex(catalog), [catalog])
+  // The slowest sampling interval among the rule's signals: a shorter hold cannot outlast one reading.
+  const slowest = Math.max(0, ...conditions(input.definition).flatMap(condition => condition.signals)
+    .map(signal => index.get(signal)?.samplingSeconds ?? 0))
   const labels = index.labels
   const errors = validateRule(input)
   const policy = input.notifications ?? defaultPolicy
@@ -96,10 +118,16 @@ export function RuleEditor({ property, catalog, initial, ruleId, revision, onSav
         onChange={event => update({ incidentTitle: event.target.value || null })} /></label>
       <p id="correlation-help" className="muted wide">Rules with the same correlation group share one incident, which takes the highest active severity.
         Leave it empty for an independent incident.</p>
-      <label>Confirm for (seconds)<Input type="number" min={0} max={86400} value={input.activationSeconds}
-        onChange={event => update({ activationSeconds: Number(event.target.value) })} /></label>
-      <label>Recover after (seconds)<Input type="number" min={0} max={86400} value={input.recoverySeconds}
-        onChange={event => update({ recoverySeconds: Number(event.target.value) })} /></label>
+      <label>Задържане (мин)<Input type="number" min={0} max={1440} step={0.5} value={input.activationSeconds / 60}
+        aria-describedby="hold-help" onChange={event => update({ activationSeconds: minutesToSeconds(event.target.value) })} /></label>
+      <label>Изчакване преди затваряне (мин)<Input type="number" min={0} max={1440} step={0.5} value={input.recoverySeconds / 60}
+        onChange={event => update({ recoverySeconds: minutesToSeconds(event.target.value) })} /></label>
+      <p id="hold-help" className="muted wide">Задържане: условието трябва да е изпълнено поне толкова минути, преди да се отвори инцидент.
+        Изчакване: колко минути условието трябва да не е изпълнено, преди инцидентът да се затвори.
+        Хистерезисът при всяко условие задава отделен праг за затваряне.</p>
+      {slowest > 0 && input.activationSeconds < slowest && <p className="muted wide rule-warning" role="note">
+        Данните за тези сигнали идват на около {Math.round(slowest / 60)} мин. Задържане под {Math.round(slowest / 60)} мин не
+        предпазва от трептене около прага; увеличи задържането или добави хистерезис.</p>}
       <label className="check"><input type="checkbox" checked={input.enabled} onChange={event => update({ enabled: event.target.checked })} />Enabled</label>
     </div>
 
@@ -253,10 +281,18 @@ function ConditionEditor({ condition, index, timeZone, onChange, onRemove }: {
       {(primary?.operators ?? [operator]).map(value => <option key={value} value={value}>{operatorLabel[value]}</option>)}
     </select></label>
     {numeric && !windowed && <label>Threshold{condition.unit ? ` (${condition.unit})` : ''}<Input type="number" step="any"
-      value={condition.number ?? ''} onChange={event => onChange({ ...condition, number: event.target.value === '' ? null : Number(event.target.value) })} /></label>}
-    {numeric && ordered && <label>Recovers {operator.startsWith('less') ? 'above' : 'below'}{condition.unit ? ` (${condition.unit})` : ''}
-      <Input type="number" step="any" placeholder="same as threshold" value={condition.recoveryNumber ?? ''}
-        onChange={event => onChange({ ...condition, recoveryNumber: event.target.value === '' ? null : Number(event.target.value) })} /></label>}
+      value={condition.number ?? ''} onChange={event => {
+        const number = event.target.value === '' ? null : Number(event.target.value)
+        // Keep the hysteresis margin when the threshold moves.
+        const margin = condition.recoveryNumber != null && condition.number != null ? String(Math.abs(condition.recoveryNumber - condition.number)) : ''
+        onChange({ ...condition, number, recoveryNumber: recoveryFor(operator, number, margin) })
+      }} /></label>}
+    {numeric && ordered && <label>Хистерезис{condition.unit ? ` (${condition.unit})` : ''}
+      <Input type="number" step="any" min={0} placeholder="0" aria-describedby={`${noteId}-hysteresis`}
+        value={condition.recoveryNumber != null && condition.number != null ? Math.abs(condition.recoveryNumber - condition.number) : ''}
+        onChange={event => onChange({ ...condition, recoveryNumber: recoveryFor(operator, condition.number, event.target.value) })} /></label>}
+    {numeric && ordered && condition.number != null && <p id={`${noteId}-hysteresis`} className="muted wide">
+      {hysteresisText(operator, condition.number, condition.recoveryNumber, condition.unit)}</p>}
     {status && (primary?.states.length
       ? <label>State<select className="input select-input" value={condition.text ?? ''} onChange={event => onChange({ ...condition, text: event.target.value })}>
         {primary.states.map(state => <option key={state} value={state}>{state}</option>)}</select></label>
