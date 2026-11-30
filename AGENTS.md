@@ -52,6 +52,15 @@ Inspect the staged diff before committing. Preserve unrelated working-tree chang
 - Update the [chronological prompt index](docs/prompts/README.md) when adding an entry. Keep each saved entry and its original text permanently. Archive corrections and follow-ups to saved prompts as new entries. Import earlier prompts only from their original text.
 - After completion, append a short execution summary and references to the relevant commits or changed files below the saved prompt. Commit the entry and index alongside the related changes.
 
+## Резултати от задачите
+
+- В края на всяка задача, преди commit-а, запиши финалното резюме в `prompt-results/<име на промпт файла без разширението>-result.md`. Например `docs/prompts/0073-ewelink-redesign-confirmation-alert-flapping.md` → `prompt-results/0073-ewelink-redesign-confirmation-alert-flapping-result.md`.
+- Ако задачата е дошла като поставен текст без промпт файл, архивирай текста със следващия свободен номер в `docs/prompts/`, добави го в `docs/prompts/README.md` и запиши съответния резултат.
+- Включи заглавие, дата и час (местно време, Europe/Sofia), инструмент („Codex“), commit hash(ове) и статус (завършено / частично / неуспешно). Опиши какво е направено, променените файлове, отворените въпроси и командите за ръчно изпълнение.
+- Ако файлът вече съществува, добави раздел с дата в края и запази предишните записи.
+- Пази пароли, токени, ключове, connection strings и други секрети извън резултатите.
+- Включи файла с резултата в commit-а на задачата. Ако неговият hash предстои да се създаде, използвай „този commit“ или добави hash-а в следващия commit на същата задача.
+
 ## graphify
 
 This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.
