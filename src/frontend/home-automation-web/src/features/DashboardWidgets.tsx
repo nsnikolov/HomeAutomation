@@ -5,6 +5,8 @@ import type { DashboardGroup, DashboardReading, DashboardSource, DashboardValue,
 import { displayNumber } from '../shared/utils'
 import { metricLabels } from './Devices'
 import { defaultWidgetView, type WidgetView } from './dashboardWidgetViews'
+import { getTileIcon } from './dashboardTileIcons'
+import { TileIcon } from './TileIcon'
 
 export const providerNames: Record<DashboardSource['provider'], string> = {
   growatt: 'Growatt', daikin: 'Daikin ONECTA', ewelink: 'eWeLink', tuya: 'Smart Life / Tuya', simulator: 'Simulator (simulated)',
@@ -223,11 +225,16 @@ function Measurement({ value, source, now, dateFormat, detailed, propertyId, pre
       : ['growatt', 'daikin', 'ewelink', 'tuya'].includes(source.provider) && source.route === `${base}/${source.provider}`)
     ? source.route : undefined
   const fixed = tier !== 'missing' && value.colorMode === 'fixed' && /^#[0-9a-f]{6}$/i.test(value.customColor ?? '')
+  const shownReading = stamp ? reading : null
+  const icon = getTileIcon({ metric: source?.metric, unit: source?.unit, number: shownReading?.number, flag: shownReading?.flag })
   const contents = <>
-    <span className="monitor-measure-label">{title}{source?.provider === 'simulator' && ' (simulated)'}</span>
-    <strong className={`monitor-age-${tier}`} title={tooltip} style={fixed ? { color: value.customColor! } : undefined}>{measurement}</strong>
-    <span className={detailed ? 'monitor-measure-detail' : 'sr-only'}>{origin && <>{origin}<br /></>}{summary}
-      {stamp && <> · <time dateTime={originalStamp}>{stamp}</time> · {provenance}</>}
+    <TileIcon model={icon} />
+    <span className="monitor-measure-body">
+      <span className="monitor-measure-label">{title}{source?.provider === 'simulator' && ' (simulated)'}</span>
+      <strong className={`monitor-age-${tier}`} title={tooltip} style={fixed ? { color: value.customColor! } : undefined}>{measurement}</strong>
+      <span className={detailed ? 'monitor-measure-detail' : 'sr-only'}>{origin && <>{origin}<br /></>}{summary}
+        {stamp && <> · <time dateTime={originalStamp}>{stamp}</time> · {provenance}</>}
+      </span>
     </span>
   </>
   return route ? <Link className="monitor-measure monitor-measure-link" to={route} title={tooltip}

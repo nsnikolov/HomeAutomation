@@ -1,6 +1,6 @@
 # Home Automation development handoff
 
-Updated 2026-11-27. [AGENTS.md](../AGENTS.md) contains the shared development rules. This file records shipped behavior and the latest verified state. The [roadmap](architecture/08-implementation-roadmap.md) records intended future work.
+Updated 2026-11-29. [AGENTS.md](../AGENTS.md) contains the shared development rules. This file records shipped behavior and the latest verified state. The [roadmap](architecture/08-implementation-roadmap.md) records intended future work.
 
 ## Current implementation
 
@@ -47,6 +47,7 @@ Updated 2026-11-27. [AGENTS.md](../AGENTS.md) contains the shared development ru
   - **Migration 021**, optional for readiness; no grant change. The prompt referenced an earlier notification spec that was never archived; Phase 15 of [prompt 0065](prompts/0065-event-rules-incidents-notifications.md) was used as its requirements.
   - **Signal identity fix ([prompt 0066](prompts/0066-fix-rule-editor-signal-resolution.md)):** the catalog spelled metrics in C# PascalCase inside `key` (`BatterySoc`) while the editor derived camelCase keys from stored signals (`batterySoc`), so every measurement looked unavailable. `AlertSignals.Key` is now the single camelCase identity. The browser resolves signals through `signalIndex`, built from each entry's own `signal`. Devices sharing a name are told apart by model, then manufacturer, room or number, in the catalog, evidence and timelines. An unavailable stored signal is kept and explained, never substituted.
   - **Read behavior ([prompt 0067](prompts/0067-notification-read-behavior.md)):** opening the bell reads nothing. Selecting a notification in the bell or history opens its incident and marks only that notification read. A `notification=<id>` link (system notification click) reads that one notification. Counters change after server confirmation, failures keep notifications unread, and in-flight reads are deduplicated. Other tabs follow `notificationsChanged`, with in-flight reads cancelled first so a stale count cannot survive. Reading, acknowledgment and resolution stay independent. Frontend only.
+- **Dashboard value icons (2026-11-29)** — see [prompt 0070](prompts/0070-dashboard-tile-icons.md). Each dashboard value shows a decorative 32 px tone badge chosen by `getTileIcon` from the source metric (unit fallback), never the label. Battery SOC fills by percentage; heating, grid availability and relay states are greyed unless a shown reading is ON. Tone colours are `--tone-*` tokens in `styles.css`. Values in a row share the row height. Frontend only; a per-value icon override was not added because it needs a migration.
 - **Live Growatt power-flow view (2026-11-27)** — see [prompt 0069](prompts/0069-growatt-power-flow-view.md) and [Live Growatt views](architecture/18-availability-pv-installation-summary.md#live-growatt-views-power-flow-and-details).
   - **Switch:** **Поток | Детайли** (`?view=`, localStorage). The default is the power-flow view; Details is the unchanged existing view. One query feeds both.
   - **Power flow:** a cross diagram with original SVG illustrations, animated chevrons (static with reduced motion), one data-status badge, a separate cloud-offline label, today's totals and short inverter cards. It is in Bulgarian, as requested.
@@ -168,6 +169,8 @@ Keep manual commands on provider pages and behind explicit authorization. Record
 - Use the [roadmap](architecture/08-implementation-roadmap.md) for new work when requested. Do not treat its future architecture as deployed.
 
 ## Verification baseline
+
+- **Dashboard value icons (frontend only)** — The production build (with `tsc --noEmit`) passed; main chunk 441 kB, no size warning. Vitest reported 200 passes, including 27 new `getTileIcon`, badge and tile tests. The backend was unchanged and not rerun. Not checked in a real browser or against live data.
 
 - **Growatt power-flow view (frontend only)**:
   - **Build:** type-check and the production build passed. The power-flow view is a lazy 18 kB chunk, the main chunk is 433 kB, and the earlier chunk-size warning no longer appears.
