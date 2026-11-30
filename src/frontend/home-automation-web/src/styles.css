@@ -510,10 +510,13 @@ h3 { font-size: .98rem; font-weight: 650; }
 .flow-today-card strong { font-size: 1.2rem; font-variant-numeric: tabular-nums; }
 .flow-today-card small { color: var(--muted); font-size: .74rem; }
 .flow-inverters { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
-.flow-inverter { display: grid; gap: 10px; padding: 14px 16px; }
+.flow-inverter { display: grid; gap: 10px; padding: 14px 16px; container-type: inline-size; }
 .flow-inverter-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .flow-inverter-head h3 { margin: 0; font-size: 1rem; }
-.flow-inverter-numbers { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0; }
+.flow-inverter-numbers { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 0; }
+.flow-inverter-solar dt { display: inline-flex; align-items: center; gap: 4px; }
+.flow-inverter-solar dt svg { color: #b86e00; }
+@container (max-width: 440px) { .flow-inverter-numbers { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .flow-inverter-numbers dt { color: var(--muted); font-size: .74rem; }
 .flow-inverter-numbers dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .flow-load { display: grid; gap: 4px; font-size: .78rem; color: var(--muted); }
@@ -534,7 +537,7 @@ h3 { font-size: .98rem; font-weight: 650; }
   .flow-line[data-axis="h"][data-direction="reverse"] .flow-chevrons { flex-direction: column-reverse; }
   .flow-line[data-axis="v"] { height: 56px; }
   .flow-line[data-axis="h"] .flow-value { bottom: auto; left: calc(50% + 16px); }
-  .flow-inverter-numbers { grid-template-columns: 1fr; }
+  .flow-inverter-numbers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 /* Daikin ONECTA page: compact climate cards. Colours come from the root and tone tokens. */

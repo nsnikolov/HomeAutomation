@@ -146,6 +146,31 @@ describe('Flow and Details switch', () => {
     expect(screen.getByRole('button', { name: 'Детайли' })).toHaveAttribute('aria-pressed', 'true')
   })
 
+  it('shows each inverter’s own PV power as Солар, equal to PV input power in Details', async () => {
+    show()
+    await screen.findByRole('region', { name: 'Поток на енергията' })
+    const solar = (name: string) => within(screen.getByRole('region', { name })).getByText('Солар').nextElementSibling!.textContent
+    const flow = { master: solar('Growatt master'), slave: solar('Growatt slave') }
+    expect(flow.master).toMatch(/^1[,.  ]?200 W$/)
+    expect(flow.slave).toBe('950 W')
+    fireEvent.click(screen.getByRole('button', { name: 'Детайли' }))
+    await screen.findByRole('heading', { name: 'Growatt monitoring' })
+    const details = (name: string) => within(screen.getByRole('region', { name })).getByText('PV input power').nextElementSibling!.textContent
+    expect(details('Growatt master')).toBe(flow.master)
+    expect(details('Growatt slave')).toBe(flow.slave)
+  })
+
+  it('mutes a stale PV value like the other inverter numbers', () => {
+    const stale = state(true)
+    const master = stale.data!.devices.find(device => device.name === 'Growatt master')!
+    master.endpoints[0].measurements = master.endpoints[0].measurements.map(item => item.metric === 'pvPower' ? { ...item, quality: 'stale' as const } : item)
+    render(<GrowattFlow result={stale} timeZone="Europe/Sofia" />)
+    const card = within(screen.getByRole('region', { name: 'Growatt master' }))
+    expect(card.getByText('Солар').nextElementSibling).toHaveTextContent(/W \(остаряло\)$/)
+    // The other numbers use the same marker, so stale PV looks like stale load or import.
+    expect(card.getByText('Товар').nextElementSibling).not.toHaveTextContent('остаряло')
+  })
+
   it('lets the URL choose the view over the stored one', async () => {
     localStorage.setItem(growattViewKey, 'details')
     show('/properties/1/growatt?view=flow')

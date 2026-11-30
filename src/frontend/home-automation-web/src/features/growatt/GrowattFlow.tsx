@@ -1,5 +1,6 @@
 // The Growatt power-flow view (prompt 0069). It renders the same Growatt state as the Details view and reuses its summary
 // (`solar`), PV generation state and device availability; it adds no request and no estimate of its own.
+import { Sun } from 'lucide-react'
 import type { Device, GrowattState, InstallationValue, Reading } from '../../shared/types'
 import { Badge, Card } from '../../shared/ui'
 import { formatReading, metricLabels } from '../Devices'
@@ -187,6 +188,8 @@ function InverterCard({ device }: { device: Device }) {
       <div><dt>Товар</dt><dd>{valueOf(readingOf(device, 'activePower'))}</dd></div>
       <div><dt>Внос от мрежата</dt><dd>{valueOf(readingOf(device, 'acInputPower'))}</dd></div>
       <div><dt>Батерия</dt><dd>{batteryText(readingOf(device, 'batteryPower'))}</dd></div>
+      {/* This inverter's own PV input power, formatted exactly like “PV input power” in Details (0–10 W shows as 0 W). */}
+      <div className="flow-inverter-solar"><dt><Sun size={13} aria-hidden />Солар</dt><dd>{valueOf(readingOf(device, 'pvPower'))}</dd></div>
     </dl>
     <div className="flow-load">
       <span>Натоварване {percent === null ? '—' : `${decimal.format(percent)} %`}</span>

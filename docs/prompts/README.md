@@ -78,3 +78,4 @@ This index lists substantial Codex development prompts in sequence. Each linked 
 74. 2026-11-29 · [Консумация на ток за термопомпата Altherma: съхранение, агрегиране и popup](0074-altherma-heating-energy.md)
 75. 2026-11-30 · [Консумация за деня досега (kWh) за eWeLink релетата](0075-ewelink-today-energy.md)
 76. 2026-11-30 · [Таблото е счупено – GET /api/v1/properties/1/dashboard връща 500](0076-fix-dashboard-500.md)
+77. 2026-11-30 · [Моментна PV мощност в картите на отделните инвертори (изглед „Поток“)](0077-flow-inverter-pv-power.md)
