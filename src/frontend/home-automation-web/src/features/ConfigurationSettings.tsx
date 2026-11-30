@@ -1,3 +1,4 @@
+import { PageHeader } from '../shared/PageHeader'
 import { useId, useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api, ApiError } from '../shared/api'
@@ -15,7 +16,7 @@ const fieldNames: Record<string, string> = {
 
 export function ConfigurationSettings({ property }: { property: Property }) {
   return <>
-    <div className="page-heading"><h1>Settings</h1></div>
+    <PageHeader title="Settings" />
     <PropertyManagement current={property} />
     <RoomManagement property={property} />
     <h2>Provider configuration</h2>

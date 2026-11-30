@@ -1,4 +1,5 @@
 import type { DaikinDevice, DaikinOutcome, DaikinRange } from '../../shared/types'
+import type { StatusTone } from '../../shared/Freshness'
 import { humanize } from '../../shared/utils'
 
 /** Presentation-only helpers for the Daikin page. Command eligibility stays in DaikinPanel's `blocked()` and on the server. */
@@ -6,8 +7,6 @@ import { humanize } from '../../shared/utils'
 export type DaikinView = 'compact' | 'detailed'
 export const daikinViewKey = 'homeautomation:daikin-view'
 
-export type StatusTone = 'ok' | 'stale' | 'offline'
-export const statusLabels: Record<StatusTone, string> = { ok: 'Онлайн, пресни данни', stale: 'Остарели данни', offline: 'Офлайн' }
 
 /** Green only for an online device with fresh data; red for a reported offline; amber for everything in between. */
 export function statusTone(device: Pick<DaikinDevice, 'connectivity' | 'quality'>): StatusTone {

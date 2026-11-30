@@ -1,10 +1,12 @@
+import { PageHeader } from '../../shared/PageHeader'
+import { DateInput } from '../../shared/DateInput'
 import { useMemo, useState } from 'react'
 import { useQueries, useQuery } from '@tanstack/react-query'
 import { RefreshCw } from 'lucide-react'
 import { useSearchParams } from 'react-router'
 import { api, LogicalApiError, type LogicalHistoryRequest } from '../../shared/api'
 import type { LogicalDevice, LogicalHistory, LogicalMetric, Metric, Property } from '../../shared/types'
-import { Button, Card, Input } from '../../shared/ui'
+import { Button, Card } from '../../shared/ui'
 import { metricLabels } from '../Devices'
 import {
   BucketTable, EnergyChart, MeasurementChart, QualityStrip, RawChart, RelayChart, ReplacementList, SummaryStats, type ComparisonSeries,
@@ -38,8 +40,8 @@ export function HistoryPage({ property }: { property: Property }) {
     return next
   }, { replace: true })
 
-  const heading = <div className="page-heading"><h1>History</h1>
-    <p>Recorded measurements of {property.name}, by logical device. Times use the property time zone ({property.timeZone}).</p></div>
+  const heading = <PageHeader title="History"
+    description={<>Recorded measurements of {property.name}, by logical device. Times use the property time zone ({property.timeZone}).</>} />
   if (devices.isPending) return <>{heading}<p role="status">Loading logical devices…</p></>
   if (devices.isError) return <>{heading}<Unavailable error={devices.error} /></>
 
@@ -98,8 +100,8 @@ export function HistoryPage({ property }: { property: Property }) {
 function CustomRange({ property, value, onApply }: { property: Property; value: { from: string; to: string }; onApply: (value: { from: string; to: string }) => void }) {
   const [draft, setDraft] = useState(value)
   return <form className="history-custom" aria-label="Custom range" onSubmit={event => { event.preventDefault(); onApply(draft) }}>
-    <label>From<Input type="datetime-local" value={draft.from} onChange={event => setDraft({ ...draft, from: event.target.value })} /></label>
-    <label>To<Input type="datetime-local" value={draft.to} onChange={event => setDraft({ ...draft, to: event.target.value })} /></label>
+    <label>From<DateInput withTime value={draft.from} onChange={from => setDraft({ ...draft, from })} /></label>
+    <label>To<DateInput withTime value={draft.to} onChange={to => setDraft({ ...draft, to })} /></label>
     <Button type="submit" variant="outline">Apply range</Button>
     <p className="muted">Dates and times are in {property.timeZone}. Hourly views cover up to 31 days and daily views up to 366 days.</p>
   </form>

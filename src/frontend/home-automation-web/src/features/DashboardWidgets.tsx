@@ -2,7 +2,8 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties
 import { Rows2, Rows3 } from 'lucide-react'
 import { Link } from 'react-router'
 import type { DashboardGroup, DashboardReading, DashboardSource, DashboardValue, DashboardWidget, Property } from '../shared/types'
-import { displayNumber, formatMoment } from '../shared/utils'
+import { displayNumber } from '../shared/utils'
+import { formatDateTime } from '../shared/dates'
 import { metricLabels } from './Devices'
 import { defaultWidgetView, type WidgetView } from './dashboardWidgetViews'
 import { getTileIcon } from './dashboardTileIcons'
@@ -210,7 +211,7 @@ function Measurement({ value, source, now, timeZone, detailed, propertyId, previ
       : reading.flag !== null ? (reading.flag ? 'ON' : 'OFF') : reading.code!
     summary = freshnessLabels[tier]
     // Property-local time with the shared app format; the UTC instant stays only in <time dateTime>.
-    stamp = formatMoment(reading.observedAt, timeZone)
+    stamp = formatDateTime(reading.observedAt, timeZone)
     originalStamp = reading.observedAt
     provenance = provenanceLabels[reading.provenance]
   }

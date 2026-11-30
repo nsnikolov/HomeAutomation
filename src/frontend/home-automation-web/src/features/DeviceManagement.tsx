@@ -5,7 +5,7 @@ import { ActionMenu } from '../shared/ActionMenu'
 import { ConfirmDialog } from '../shared/ConfirmDialog'
 import type { Device, DeviceAuditEntry, Property, PropertyOverview, TransferableDevice } from '../shared/types'
 import { Card, Input } from '../shared/ui'
-import { formatMoment } from '../shared/utils'
+import { formatDateTime } from '../shared/dates'
 import { matchesSearch, searchTerms } from '../shared/search'
 
 /** Providers whose devices can move between properties; Growatt follows its site configuration. */
@@ -176,7 +176,7 @@ export function DeviceAudit({ property, device }: { property: Property; device: 
     {audit.isError && <p role="alert">Device history is unavailable.</p>}
     {audit.data?.length === 0 && <p className="muted">No assignment, room, name or property changes have been recorded.</p>}
     {!!audit.data?.length && <ol className="audit-list">{audit.data.map(entry => <li key={entry.id}>
-      <time dateTime={entry.occurredAt}>{formatMoment(entry.occurredAt, property.timeZone)}</time>
+      <time dateTime={entry.occurredAt}>{formatDateTime(entry.occurredAt, property.timeZone)}</time>
       {' · '}{(auditText[entry.action] ?? (() => entry.action))(entry)}
     </li>)}</ol>}
   </Card>

@@ -80,7 +80,7 @@ describe('history page', () => {
     const replaced = within(screen.getByRole('list', { name: 'Device replacements' })).getAllByRole('listitem').map(item => item.textContent)
     expect(replaced[0]).toMatch(/Tuya A → eWeLink B$/)
     expect(replaced[1]).toMatch(/eWeLink B → Sonoff C$/)
-    expect(replaced[0]).toMatch(/4:37/)
+    expect(replaced[0]).toMatch(/26\.11\.2026, 16:37/)
     const quality = within(screen.getByRole('list', { name: 'Data quality' })).getAllByRole('listitem').map(item => item.textContent)
     expect(quality).toEqual(['Complete: 1', 'Incomplete coverage: 1', 'No reading reported: 1', 'Not yet aggregated: 1'])
     const summary = screen.getByText('Average').closest('dl')!
@@ -112,7 +112,7 @@ describe('history page', () => {
       { channel: 'main', metric: 'temperature', resolution: 'day', fromDate: '2025-12-01', toDate: '2026-11-26' }, expect.anything()))
     await waitFor(() => expect(within(periodTable()).getAllByRole('row')).toHaveLength(3))
     const november = within(periodTable()).getAllByRole('row')[2]
-    expect(november).toHaveTextContent(/Nov 2026/)
+    expect(november).toHaveTextContent(/11\.2026/)
     expect(november).toHaveTextContent('Average 20 °C, minimum 18 °C, maximum 22 °C')
     expect(screen.getByLabelText('Resolution')).toHaveValue('month')
   })
@@ -123,8 +123,8 @@ describe('history page', () => {
     await screen.findByRole('heading', { name: 'Living room · Temperature' })
     fireEvent.change(screen.getByLabelText('Time range'), { target: { value: 'custom' } })
     const form = screen.getByRole('form', { name: 'Custom range' })
-    fireEvent.change(within(form).getByLabelText('From'), { target: { value: '2026-10-25T00:00' } })
-    fireEvent.change(within(form).getByLabelText('To'), { target: { value: '2026-10-26T00:00' } })
+    fireEvent.change(within(form).getByLabelText('From'), { target: { value: '25.10.2026 00:00' } })
+    fireEvent.change(within(form).getByLabelText('To'), { target: { value: '26.10.2026 00:00' } })
     fireEvent.click(within(form).getByRole('button', { name: 'Apply range' }))
 
     await waitFor(() => expect(read).toHaveBeenLastCalledWith(3, 4, { channel: 'main', metric: 'temperature', resolution: 'hour',

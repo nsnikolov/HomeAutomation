@@ -1,3 +1,4 @@
+import { PageHeader } from '../../shared/PageHeader'
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router'
@@ -8,7 +9,7 @@ import { ActionMenu } from '../../shared/ActionMenu'
 import { ConfirmDialog } from '../../shared/ConfirmDialog'
 import type { Property } from '../../shared/types'
 import { Badge, Button, Card } from '../../shared/ui'
-import { formatMoment } from '../../shared/utils'
+import { formatDateTime } from '../../shared/dates'
 import { SeverityBadge } from './AlertBits'
 import { emptyRule, RuleEditor } from './RuleEditor'
 
@@ -18,8 +19,8 @@ type StatusFilter = '' | 'enabled' | 'disabled' | 'active'
 /** Automations area: alert rules. Device actions are a separate, future feature; alert rules never control equipment. */
 export function AutomationsPage({ property, properties }: { property: Property; properties: Property[] }) {
   return <section aria-label="Automations">
-    <div className="page-heading"><h1>Automations</h1>
-      <p>Alert rules watch telemetry and create incidents and notifications. They never switch or control equipment.</p></div>
+    <PageHeader title="Automations"
+      description="Alert rules watch telemetry and create incidents and notifications. They never switch or control equipment." />
     <AlertRules property={property} properties={properties} />
     <Card className="placeholder"><h2>Device actions</h2>
       <p className="muted">Automatic device actions are not available yet. Equipment control stays on the provider pages.</p></Card>
@@ -110,7 +111,7 @@ export function AlertRules({ property, properties }: { property: Property; prope
             : rule.enabled ? 'On' : 'Off'}</td>
           <td><SeverityBadge severity={rule.severity} /></td>
           <td className="rule-summary-cell">{groupText(rule.definition, labels)}</td>
-          <td>{rule.status.lastTriggeredAt ? formatMoment(rule.status.lastTriggeredAt, selected.timeZone) : 'Never'}</td>
+          <td>{rule.status.lastTriggeredAt ? formatDateTime(rule.status.lastTriggeredAt, selected.timeZone) : 'Never'}</td>
           <td>{rule.status.incidentStatus === 'active' && rule.status.incidentSeverity
             ? <Link to={`/properties/${selected.id}/alerts?incident=${rule.status.incidentId}`}><SeverityBadge severity={rule.status.incidentSeverity} /> Active</Link>
             : rule.status.incidentStatus === 'resolved' ? <Badge className="tone-neutral">Resolved</Badge>

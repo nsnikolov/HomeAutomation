@@ -1,10 +1,13 @@
+import { ViewToggle } from '../shared/ViewToggle'
+import { PageHeader } from '../shared/PageHeader'
 import { lazy, Suspense, useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router'
 import { api } from '../shared/api'
 import type { Device, GrowattState, InstallationValue, Property, PvInputState, Reading } from '../shared/types'
 import { Badge, Card } from '../shared/ui'
-import { displayNumber, formatMoment, humanize } from '../shared/utils'
+import { displayNumber, humanize } from '../shared/utils'
+import { formatDateTime } from '../shared/dates'
 import { DeviceBadge, deviceAvailability, formatReading, metricLabels } from './Devices'
 import { DeviceCardOrder, useDevicePreferences } from './DeviceCardOrder'
 // The power-flow view and its illustrations load on first use, like the other larger pages.
@@ -53,11 +56,9 @@ function storedView(): GrowattView | null {
 }
 
 /** “Поток | Детайли”: a real button group in the style of the Dashboard's Compact/Detailed toggle. */
+const growattViews = [['flow', 'Поток'], ['details', 'Детайли']] as const
 export function GrowattViewToggle({ view, onChange }: { view: GrowattView; onChange: (view: GrowattView) => void }) {
-  return <div className="monitor-view-toggle" role="group" aria-label="Изглед">
-    {([['flow', 'Поток'], ['details', 'Детайли']] as const).map(([value, label]) =>
-      <button key={value} type="button" aria-pressed={view === value} onClick={() => onChange(value)}>{label}</button>)}
-  </div>
+  return <ViewToggle value={view} onChange={onChange} options={growattViews} label="Изглед" />
 }
 
 /**
@@ -81,8 +82,8 @@ export function GrowattPanel({ property }: { property: Property }) {
   })
   const message = query.isError ? 'The Growatt status request failed.' : 'Checking Growatt integration…'
   return <>
-    <div className="growatt-view-bar"><GrowattViewToggle view={view} onChange={next =>
-      setParams(current => { const updated = new URLSearchParams(current); updated.set('view', next); return updated })} /></div>
+    <PageHeader title="Live Growatt" view={<GrowattViewToggle view={view} onChange={next =>
+      setParams(current => { const updated = new URLSearchParams(current); updated.set('view', next); return updated })} />} />
     {view === 'details'
       ? <GrowattSummary result={query.data} timeZone={property.timeZone} preferences={preferences} message={message} />
       : <Suspense fallback={<p role="status">Loading the power-flow view…</p>}>
@@ -98,7 +99,7 @@ export function GrowattSummary({ result, timeZone, message, preferences }: {
   const slave = state?.devices.find(device => device.name === 'Growatt slave')
   return <Card className="panel" aria-label="Growatt monitoring">
     <div className="card-heading"><div><h2>Growatt monitoring</h2><p>{result ? messages[result.status] ?? humanize(result.status) : message}</p></div></div>
-    {result?.lastSuccess && <p>Last successful synchronization {formatMoment(result.lastSuccess, timeZone)}</p>}
+    {result?.lastSuccess && <p>Last successful synchronization {formatDateTime(result.lastSuccess, timeZone)}</p>}
     {state && <>
       <h3>Solar installation</h3>
       <InstallationSummary values={state.solar ?? []} />
@@ -111,7 +112,7 @@ export function GrowattSummary({ result, timeZone, message, preferences }: {
       {state.alerts.length > 0 && <>
         <h3>Recent Growatt alerts</h3>
         <ul className="rows">{state.alerts.map(alert => <li key={`${alert.deviceId}:${alert.code}:${alert.occurredAt}`}>
-          {alert.deviceName} · {humanize(alert.code)} · {formatMoment(alert.occurredAt, timeZone)}
+          {alert.deviceName} · {humanize(alert.code)} · {formatDateTime(alert.occurredAt, timeZone)}
         </li>)}</ul>
       </>}
     </>}
@@ -180,7 +181,7 @@ function GrowattDeviceCard({ device, timeZone }: { device: Device; timeZone: str
   return <Card className={inverter ? 'device-card growatt-device' : 'device-card growatt-device growatt-auxiliary'}
     aria-label={device.name}>
     <div className="device-card-top"><h3>{device.name}</h3>{inverter && <DeviceBadge device={device} />}</div>
-    {latest && <p className="muted">Latest source reading {formatMoment(latest, timeZone)} · {humanize(device.quality)}</p>}
+    {latest && <p className="muted">Latest source reading {formatDateTime(latest, timeZone)} · {humanize(device.quality)}</p>}
     {reported(device) === 'offline' && deviceAvailability(device) === 'online' &&
       <p className="muted">Online from recent readings. Growatt itself reports this inverter as offline.</p>}
     {device.faultCode && <p>Reported fault {device.faultCode}{deviceAvailability(device) !== 'online' ? ' (last known)' : ''}</p>}

@@ -1,3 +1,5 @@
+import { PageHeader } from '../shared/PageHeader'
+import { formatDayTime, formatTime } from '../shared/dates'
 import { useMemo, useState } from 'react'
 import { useQueries } from '@tanstack/react-query'
 import { Area, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
@@ -96,11 +98,8 @@ export function HistoryChart({ property, title, curves, hours, pollSeconds, unit
   const points = mergeHistory(series, pollSeconds)
   const ready = curves.some(curve => points.filter(point => typeof point[curve.metric] === 'number').length >= minimumPoints)
   const showSeconds = points.length > 0 && points.at(-1)!.time - points[0].time < 5 * 60 * 1000
-  const formatter = new Intl.DateTimeFormat(undefined, {
-    ...(window && hours > 24 ? { month: 'short', day: 'numeric' } as const : {}),
-    hour: '2-digit', minute: '2-digit', second: showSeconds ? '2-digit' : undefined, timeZone: property.timeZone,
-  })
-  const time = (value: number) => formatter.format(value)
+  const time = (value: number) => window && hours > 24 ? formatDayTime(value, property.timeZone)
+    : formatTime(value, property.timeZone, { seconds: showSeconds })
   const range = hours === 1 ? 'last hour' : hours > 24 && window ? `last ${hours / 24} days` : `last ${hours} hours`
   const headingRange = range[0].toUpperCase() + range.slice(1)
   const domain: [number | 'dataMin', number | 'dataMax'] = window ? [Date.parse(window.from), Date.parse(window.to)] : ['dataMin', 'dataMax']
@@ -168,12 +167,11 @@ export function Energy({ property, state, pollSeconds }: { property: Property; s
   const batteryCurves = useMemo<Curve[]>(() => [{ metric: 'batteryPower', label: 'Battery power', color: '#117d80', endpoint: battery }], [battery])
 
   return <>
-    <div className="page-heading page-heading-inline"><div><h1>Energy</h1><p>Recent solar production, household demand and battery power
-      recorded from your providers. Use History for longer ranges and energy totals.</p></div>
-      <select className="input select-input" aria-label="History range" value={hours} onChange={event => setHours(Number(event.target.value))}>
+    <PageHeader title="Energy" description={<>Recent solar production, household demand and battery power
+      recorded from your providers. Use History for longer ranges and energy totals.</>}
+      actions={<select className="input select-input" aria-label="History range" value={hours} onChange={event => setHours(Number(event.target.value))}>
         <option value={1}>Last hour</option><option value={6}>Last 6 hours</option>
-      </select>
-    </div>
+      </select>} />
     <div className="energy-grid">
       <TrendCard property={property} title="Solar and household power" hours={hours} pollSeconds={pollSeconds} curves={curves} />
       {battery !== undefined && <TrendCard property={property} title="Battery power" hours={hours} pollSeconds={pollSeconds} curves={batteryCurves} />}

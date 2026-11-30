@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import type { DashboardGroup, DashboardReading, DashboardSource, Metric } from '../shared/types'
 import { DashboardGroups } from './DashboardWidgets'
 import { getTileIcon } from './dashboardTileIcons'
-import { formatMoment } from '../shared/utils'
+import { formatDateTime } from '../shared/dates'
 import { BatteryLevelGlyph, TileIcon } from './TileIcon'
 
 describe('getTileIcon', () => {
@@ -109,8 +109,8 @@ describe('dashboard tiles', () => {
   it('shows the reading time in the property time zone without the UTC instant', () => {
     const observedAt = '2026-11-29T20:55:00Z'
     const at = Date.parse(observedAt)
-    const local = formatMoment(observedAt, 'Europe/Sofia')
-    expect(local).not.toBe(formatMoment(observedAt, 'UTC'))
+    const local = formatDateTime(observedAt, 'Europe/Sofia')
+    expect(local).not.toBe(formatDateTime(observedAt, 'UTC'))
     expect(local).toMatch(/22:55|10:55/)
     const one = new Map([['t', { ...source('t', 'temperature', '°C', reading({ number: 21 })), reading: {
       number: 21, flag: null, code: null, observedAt, provenance: 'provider' as const } }]])

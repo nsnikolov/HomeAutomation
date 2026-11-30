@@ -7,7 +7,7 @@ import {
 } from '../../shared/alerts'
 import type { Property } from '../../shared/types'
 import { Button, Card, Input } from '../../shared/ui'
-import { formatMoment } from '../../shared/utils'
+import { formatDateTime } from '../../shared/dates'
 import { TruthBadge } from './AlertBits'
 
 const maxDepth = 3
@@ -215,7 +215,7 @@ function latestReading(entry: SignalCatalogEntry, timeZone: string) {
   if (!entry.observedAt) return 'No reading yet. Until one arrives this condition is unknown, never true.'
   const value = entry.number != null ? `${entry.number}${entry.unit ? entry.unit === '%' ? '%' : ` ${entry.unit}` : ''}`
     : entry.flag != null ? entry.flag ? 'On' : 'Off' : entry.text ?? 'No value'
-  return `Latest reading ${value}, observed ${formatMoment(entry.observedAt, timeZone)}.`
+  return `Latest reading ${value}, observed ${formatDateTime(entry.observedAt, timeZone)}.`
 }
 
 const numericOperators: ConditionOperator[] = ['lessThan', 'lessThanOrEqual', 'greaterThan', 'greaterThanOrEqual', 'equals', 'notEquals']
@@ -312,13 +312,13 @@ function ConditionEditor({ condition, index, timeZone, onChange, onRemove }: {
 export function RulePreview({ preview, property, labels }: { preview: AlertRulePreview; property: Property; labels?: Map<string, string> }) {
   if (!preview.valid) return <ul className="form-error" role="alert">{preview.errors.map(error => <li key={error}>{error}</li>)}</ul>
   return <section className="rule-preview" aria-label="Rule preview">
-    <p>Overall result now: <TruthBadge value={preview.result} /> <span className="muted">Evaluated {formatMoment(preview.evaluatedAt, property.timeZone)}.
+    <p>Overall result now: <TruthBadge value={preview.result} /> <span className="muted">Evaluated {formatDateTime(preview.evaluatedAt, property.timeZone)}.
       A preview never creates incidents or notifications.</span></p>
     <div className="table-scroll"><table>
       <thead><tr><th>Condition</th><th>Signal</th><th>Value</th><th>Observed</th><th>Freshness</th><th>Result</th></tr></thead>
       <tbody>{preview.conditions.flatMap(condition => condition.signals.map((signal, at) => <tr key={`${condition.conditionId}-${at}`}>
         <td>{at === 0 ? condition.conditionId : ''}</td><td>{labels?.get(signalKey(signal.signal)) ?? signal.label}</td><td>{evidenceValue(signal)}</td>
-        <td>{signal.observedAt ? formatMoment(signal.observedAt, property.timeZone) : '—'}</td>
+        <td>{signal.observedAt ? formatDateTime(signal.observedAt, property.timeZone) : '—'}</td>
         <td>{qualityLabel[signal.quality]}{signal.reason ? ` · ${signal.reason}` : ''}</td>
         <td><TruthBadge value={signal.result} />{at === 0 && condition.signals.length > 1 ? <> condition: <TruthBadge value={condition.result} /></> : null}</td>
       </tr>))}</tbody>

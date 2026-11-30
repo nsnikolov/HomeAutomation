@@ -1,3 +1,4 @@
+import { formatDate, formatTime } from '../../shared/dates'
 import type { HeatPumpEnergyPoint, HeatPumpEnergyView } from '../../shared/types'
 
 /**
@@ -10,19 +11,21 @@ export const missingHeatNote = 'Произведената топлина не �
 
 // The server sends property-local wall-clock times without an offset; format them as UTC so the browser zone never shifts them.
 const wall = (value: string) => new Date(`${value.slice(0, 19)}Z`)
-const dayMonth = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' })
-const weekdayDay = new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' })
-const clock = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'UTC' })
-const monthYear = new Intl.DateTimeFormat('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' })
+// The shared helpers, applied in UTC to these wall-clock values, give the app-wide numeric format.
+const dayMonth = (value: Date) => formatDate(value, 'UTC').slice(0, 5)
+const weekday = new Intl.DateTimeFormat('en-GB', { weekday: 'short', timeZone: 'UTC' })
+const weekdayDay = { format: (value: Date) => `${weekday.format(value)} ${dayMonth(value)}` }
+const clock = { format: (value: Date) => formatTime(value, 'UTC') }
+const monthYear = { format: (value: Date) => formatDate(value, 'UTC').slice(3) }
 
-/** “29 Nov, 14:00–16:00”, “Sun 29 Nov” or “23–29 Nov”, in property-local time. */
+/** “29.11, 14:00–16:00”, “Sun 29.11” or “23–29.11”, in property-local time. */
 export function intervalLabel(point: Pick<HeatPumpEnergyPoint, 'localStart' | 'localEnd'>, resolution: HeatPumpEnergyView['resolution']) {
   const start = wall(point.localStart)
   const end = wall(point.localEnd)
-  if (resolution === '2h') return `${dayMonth.format(start)}, ${clock.format(start)}–${clock.format(end)}`
+  if (resolution === '2h') return `${dayMonth(start)}, ${clock.format(start)}–${clock.format(end)}`
   if (resolution === 'day') return weekdayDay.format(start)
   const last = new Date(end.getTime() - 86_400_000)
-  return start.getUTCMonth() === last.getUTCMonth() ? `${start.getUTCDate()}–${dayMonth.format(last)}` : `${dayMonth.format(start)} – ${dayMonth.format(last)}`
+  return start.getUTCMonth() === last.getUTCMonth() ? `${dayMonth(start).slice(0, 2)}–${dayMonth(last)}` : `${dayMonth(start)} – ${dayMonth(last)}`
 }
 
 /** Labels for the raw arrays: d by slot, w by day, m by month. */

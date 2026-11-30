@@ -1,6 +1,6 @@
 import { CircleGauge } from 'lucide-react'
 import type { DeviceEnergyDay } from '../../shared/types'
-import { lastData } from '../cards/CardParts'
+import { formatWhen } from '../../shared/dates'
 
 /**
  * An estimate below this share of the elapsed day would undercount badly (power reports are often sparse), so the card shows
@@ -14,7 +14,7 @@ const percent = (value: number) => `${Math.round(value * 100)}%`
 /** What the “Днес” row shows and why, from the stored day (times in the property zone, never UTC). */
 export function todayEnergyText(energy: DeviceEnergyDay | null | undefined, timeZone: string) {
   if (!energy) return { value: '—', estimate: false, title: 'Консумацията за днес още не е изчислена; обновява се на около 15 минути.' }
-  const updated = `обновено ${lastData(energy.computedAt, timeZone)}`
+  const updated = `обновено ${formatWhen(energy.computedAt, timeZone)}`
   if (energy.source === 'measured' && energy.kwh != null)
     return { value: kwh(energy.kwh), estimate: false, title: `Измерено от устройството · ${updated}` }
   if (energy.source === 'estimated' && energy.kwh != null) {

@@ -1,6 +1,6 @@
 import type { Metric, TuyaDevice, TuyaReading } from '../../shared/types'
 import { formatReading, metricLabels } from '../Devices'
-import type { StatusTone } from '../cards/CardParts'
+import type { StatusTone } from '../../shared/Freshness'
 
 /** Presentation-only device kind. The Tuya view carries no category, so it is inferred from the product name, the device name and the readings. */
 export type TuyaKind = 'sensor' | 'trv' | 'remote' | 'airConditioner' | 'generic'

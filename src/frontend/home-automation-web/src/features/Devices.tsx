@@ -1,3 +1,4 @@
+import { PageHeader } from '../shared/PageHeader'
 import { useDeferredValue, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowLeft, ArrowUpRight, Battery, Cable, CircuitBoard, Search, Snowflake, Sun, Thermometer } from 'lucide-react'
@@ -6,7 +7,8 @@ import { api } from '../shared/api'
 import { matchesSearch, searchTerms } from '../shared/search'
 import type { Availability, Device, Metric, Property, PropertyOverview, Reading } from '../shared/types'
 import { Badge, Card, Input } from '../shared/ui'
-import { displayNumber, formatMoment, humanize } from '../shared/utils'
+import { displayNumber, humanize } from '../shared/utils'
+import { formatDateTime } from '../shared/dates'
 import { DeviceCardOrder, useDevicePreferences } from './DeviceCardOrder'
 import { logicalDeviceMatches, logicalDevicesKey, LogicalDevices } from './LogicalDevices'
 import { DeviceActions, DeviceAudit, OtherPropertyDevices, useManagedProperties } from './DeviceManagement'
@@ -114,7 +116,7 @@ export function Devices({ property, devices }: { property: Property; devices?: D
   const nothing = devices && !devices.some(matches) && (terms.length === 0 || !logicalMatch)
 
   return <>
-    <div className="page-heading"><h1>Devices</h1><p>Monitor device state, readings and available capabilities.</p></div>
+    <PageHeader title="Devices" description="Monitor device state, readings and available capabilities." />
     <div className="filters">
       <label className="search"><Search size={17} aria-hidden /><Input type="search" placeholder="Search devices" aria-label="Search devices"
         value={search} onChange={event => setSearch(event.target.value)} /></label>
@@ -173,11 +175,11 @@ export function DevicePage({ property }: { property: Property }) {
     {details.isError && <p role="alert">Device details are unavailable.</p>}
     {!device && details.isPending && <p role="status">{details.fetchStatus === 'idle' ? 'Device unavailable.' : 'Loading device…'}</p>}
     {device && <>
-      <div className="page-heading"><h1>{device.name}</h1><p>{device.manufacturer} · {device.model}</p>
-        {device.customName && device.providerName && <p>Provider name: {device.providerName}</p>}</div>
+      <PageHeader title={device.name} description={`${device.manufacturer} · ${device.model}`}>
+        {device.customName && device.providerName && <p>Provider name: {device.providerName}</p>}</PageHeader>
       <Card className="detail-state">
         <DeviceBadge device={device} />
-        <p>Last contact {device.lastContactAt ? formatMoment(device.lastContactAt, property.timeZone) : '—'}</p>
+        <p>Last contact {device.lastContactAt ? formatDateTime(device.lastContactAt, property.timeZone) : '—'}</p>
         {device.faultCode && <p role="status">Reported fault {device.faultCode}</p>}
       </Card>
       {device.endpoints.map(endpoint => <Card className="detail-card" key={endpoint.id}>

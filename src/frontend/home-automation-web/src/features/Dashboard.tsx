@@ -1,3 +1,4 @@
+import { PageHeader } from '../shared/PageHeader'
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Settings2 } from 'lucide-react'
@@ -33,9 +34,7 @@ function PropertyDashboard({ property, live, email }: DashboardProps) {
   const now = useDashboardTime(listedSources)
   const hasGroups = snapshot?.groups.some(group => !group.hidden)
   return <>
-    <div className="page-heading page-heading-inline">
-      <h1>Dashboard</h1>
-      {hasGroups && ready && !editing && <div className="monitor-header-actions">
+    <PageHeader title="Dashboard" actions={hasGroups && ready && !editing && <div className="monitor-header-actions">
         <DashboardViewToggle label="Dashboard display mode" selected={modeSelected}
           title="Compact keeps measurement visibility. Detailed expands all measurements."
           onSelect={mode => {
@@ -45,8 +44,7 @@ function PropertyDashboard({ property, live, email }: DashboardProps) {
         {snapshot?.canEdit && <Button variant="outline" onClick={() => setEditing(true)}>
           <Settings2 size={16} />Configure dashboard
         </Button>}
-      </div>}
-    </div>
+      </div>} />
     {(query.isPending || (hasGroups && !ready)) && <p role="status">Loading dashboard…</p>}
     {query.isError && <p className="notice" role="alert">
       {(query.error instanceof ApiError && query.error.detail) || 'The dashboard could not be refreshed.'}

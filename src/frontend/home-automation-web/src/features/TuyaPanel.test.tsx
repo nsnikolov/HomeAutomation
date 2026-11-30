@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { api } from '../shared/api'
-import { formatMoment } from '../shared/utils'
+import { formatDateTime } from '../shared/dates'
 import { TuyaPanel, tuyaViewKey } from './TuyaPanel'
 import { tuyaKind, tuyaSummary } from './tuya/model'
 import type { DevicePreferences, TuyaDevice, TuyaState } from '../shared/types'
@@ -82,7 +82,7 @@ it('mutes stale values with an age chip whose tooltip is local time without UTC'
     expect(greenhouse.querySelector('.tuya-values')).toHaveAttribute('data-stale', 'true')
     const chip = within(greenhouse).getByText('преди 2 ч')
     expect(chip).toHaveAttribute('data-tone', 'warn')
-    expect(chip.title).toBe(`Последни данни ${formatMoment(timestamp, 'Europe/Sofia')}`)
+    expect(chip.title).toBe(`Последни данни ${formatDateTime(timestamp, 'Europe/Sofia')}`)
     expect(chip.title).not.toMatch(/UTC|GMT|12:00/)
     const dot = within(greenhouse).getByRole('img', { name: /Остарели данни/ })
     expect(dot.getAttribute('title')).toContain('14:00')
@@ -108,7 +108,7 @@ it('marks a battery below 20% and counts it in the page summary', async () => {
 it('shows the sync line, a partial-data chip and a stored Компактно | Подробно view', async () => {
   vi.spyOn(api, 'tuya').mockResolvedValue(state({ status: 'partial', nextSync: '2999-01-01T10:56:00Z', devices: [base] }))
   view()
-  expect(await screen.findByText(/^Синхронизирано 22\.11 14:00/)).toHaveTextContent(/· следваща 01\.01 12:56/)
+  expect(await screen.findByText(/^Синхронизирано 22\.11\.2026, 14:00/)).toHaveTextContent(/· следваща 01\.01\.2999, 12:56/)
   expect(screen.getByText('Частични данни')).toHaveAttribute('title', 'Some Tuya devices or specifications could not be read.')
   expect(screen.queryByRole('status')).not.toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Refresh discovery' })).toBeDisabled()

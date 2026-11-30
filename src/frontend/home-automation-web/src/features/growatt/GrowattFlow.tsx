@@ -1,5 +1,6 @@
 // The Growatt power-flow view (prompt 0069). It renders the same Growatt state as the Details view and reuses its summary
 // (`solar`), PV generation state and device availability; it adds no request and no estimate of its own.
+import { formatTime } from '../../shared/dates'
 import { useId } from 'react'
 import { Battery as BatteryIcon, ChartPie, Info, PlugZap, Sun, UtilityPole } from 'lucide-react'
 import type { Device, GrowattState, InstallationValue, Reading } from '../../shared/types'
@@ -50,7 +51,7 @@ export function GrowattFlow({ result, timeZone, message }: { result?: GrowattSta
   const frequency = list.map(device => fresh(readingOf(device, 'gridFrequency'))).find(value => value !== null) ?? null
   const mode = list.map(device => readingOf(device, 'operatingMode')).find(reading => reading?.code)?.code ?? null
   const status = dataStatus(state.devices)
-  const time = (at: string) => new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone }).format(Date.parse(at))
+  const time = (at: string) => formatTime(at, timeZone)
   const solarWatts = generating && pv?.number !== null && pv?.number !== undefined ? pv.number : null
   const batteryDirection: Direction = flow.state === 'charging' ? 'forward' : flow.state === 'discharging' ? 'reverse' : null
 

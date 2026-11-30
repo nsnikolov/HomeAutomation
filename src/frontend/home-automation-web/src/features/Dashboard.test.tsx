@@ -6,7 +6,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { Link, MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError } from '../shared/api'
-import { formatMoment } from '../shared/utils'
+import { formatDateTime } from '../shared/dates'
 import type { DashboardGroup, DashboardReading, DashboardSnapshot, DashboardSource } from '../shared/types'
 import { Dashboard } from './Dashboard'
 import { DashboardGroups, dashboardFreshness, useDashboardTime } from './DashboardWidgets'
@@ -219,7 +219,7 @@ describe('configurable dashboard', () => {
     expect(getComputedStyle(old).color).toBe('rgb(102, 102, 102)')
     expect(getComputedStyle(sensorWidget.querySelector('.monitor-measure-label')!).color).toBe('rgb(82, 82, 82)')
     expect(getComputedStyle(sensorWidget.querySelector('.monitor-measure-detail')!).color).toBe('rgb(82, 82, 82)')
-    const local = formatMoment('2026-11-24T09:00:00+02:00', property.timeZone)
+    const local = formatDateTime('2026-11-24T09:00:00+02:00', property.timeZone)
     expect(old).toHaveAttribute('title', expect.stringContaining(local))
     expect(old.getAttribute('title')).not.toMatch(/2026-11-24T|UTC|\+02:00/)
     expect(sensorWidget.querySelector('.monitor-measure-detail time')).toHaveTextContent(local)

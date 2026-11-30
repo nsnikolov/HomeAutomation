@@ -1,3 +1,4 @@
+import { DateInput } from '../shared/DateInput'
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router'
@@ -6,7 +7,8 @@ import type {
   LogicalAssignment, LogicalCreation, LogicalDevice, PhysicalDevice, Property, ReleasePreview, ReplacementCandidate, Room,
 } from '../shared/types'
 import { Badge, Button, Card, Input } from '../shared/ui'
-import { formatMoment, humanize } from '../shared/utils'
+import { humanize } from '../shared/utils'
+import { formatDateTime } from '../shared/dates'
 import { matchesSearch, searchTerms } from '../shared/search'
 import { metricLabels } from './Devices'
 
@@ -214,8 +216,8 @@ function LogicalCard({ property, device, canManage, rooms, roomName, panel, open
 }
 
 function period(assignment: LogicalAssignment, timeZone: string) {
-  const start = assignment.validFrom.startsWith('1970-01-01') ? 'its first recorded reading' : formatMoment(assignment.validFrom, timeZone)
-  return assignment.validTo ? `from ${start} until ${formatMoment(assignment.validTo, timeZone)}` : `since ${start}`
+  const start = assignment.validFrom.startsWith('1970-01-01') ? 'its first recorded reading' : formatDateTime(assignment.validFrom, timeZone)
+  return assignment.validTo ? `from ${start} until ${formatDateTime(assignment.validTo, timeZone)}` : `since ${start}`
 }
 
 function CurrentDevice({ assignment, timeZone }: { assignment: LogicalAssignment; timeZone: string }) {
@@ -363,8 +365,8 @@ function ChangeDevice({ property, device, channelKey, assignment, initialDeviceI
         <option value="">Choose the endpoint that takes over</option>
         {candidate.endpoints.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
       </select></label>}
-      <label>{replacing ? 'Replacement time' : 'Start time'}<Input type="datetime-local" value={effective}
-        onChange={event => { setEffective(event.target.value); setConfirmed(false); setAcceptHistory(false) }} /></label>
+      <label>{replacing ? 'Replacement time' : 'Start time'}<DateInput withTime value={effective}
+        onChange={value => { setEffective(value); setConfirmed(false); setAcceptHistory(false) }} /></label>
       <p className="muted">Times use this browser's time zone ({Intl.DateTimeFormat().resolvedOptions().timeZone}). The exact
         minute is kept; the hour is not rounded. The server rejects times in the future.</p>
       <label>Reason (optional)<Input maxLength={256} value={reason} onChange={event => setReason(event.target.value)} /></label>
@@ -375,10 +377,10 @@ function ChangeDevice({ property, device, channelKey, assignment, initialDeviceI
       {!replacing && <p>Measurements: {candidate.capabilities.map(item => capabilityName(item)).join(', ')}.</p>}
       {replacing && candidate.missing.length > 0 && <p role="alert">{candidate.name} does not report {candidate.missing.map(item => capabilityName(item)).join(', ')}.
         Earlier readings stay available, but no new readings will be recorded for {candidate.missing.length > 1 ? 'these measurements' : 'this measurement'}.</p>}
-      {validTime && replacing && <p>Readings before {formatMoment(at.toISOString(), property.timeZone)} remain attributed to {assignment.deviceName}. From
+      {validTime && replacing && <p>Readings before {formatDateTime(at.toISOString(), property.timeZone)} remain attributed to {assignment.deviceName}. From
         that time, {device.name} uses readings from {candidate.name}. No historical readings are deleted or changed, and nothing is sent
         to either device.</p>}
-      {validTime && !replacing && <p>From {formatMoment(at.toISOString(), property.timeZone)}, {device.name} uses readings from {candidate.name}.
+      {validTime && !replacing && <p>From {formatDateTime(at.toISOString(), property.timeZone)}, {device.name} uses readings from {candidate.name}.
         No historical readings are changed, and nothing is sent to the device.</p>}
       {inUse && <ReleaseDetails preview={preview.isPending ? undefined : released} failed={preview.isError} device={candidate}
         acceptHistory={acceptHistory} onAcceptHistory={setAcceptHistory} archive={archiving} onArchive={setArchiveReleased}
@@ -408,7 +410,7 @@ function ReleaseDetails({ preview, failed, device, acceptHistory, onAcceptHistor
       Saving ends that assignment at this time.</p>
     {preview.readings > 0
       ? <p role="alert">{preview.readings} reading{preview.readings === 1 ? '' : 's'} of {device.name}
-        {preview.firstReading && preview.lastReading ? ` (${formatMoment(preview.firstReading, timeZone)} – ${formatMoment(preview.lastReading, timeZone)})` : ''}
+        {preview.firstReading && preview.lastReading ? ` (${formatDateTime(preview.firstReading, timeZone)} – ${formatDateTime(preview.lastReading, timeZone)})` : ''}
         {' '}were recorded before this time. They stay with {preview.name} and are not moved. Choose an earlier time to keep them here instead.</p>
       : <p>No readings of {device.name} were recorded before this time, so nothing stays with {preview.name}.</p>}
     {preview.dashboardReferences > 0 && <p>{preview.dashboardReferences} dashboard measurement{preview.dashboardReferences === 1 ? ' uses' : 's use'} {preview.name}.
@@ -438,7 +440,7 @@ function UnassignDevice({ property, device, assignment, onCancel, onDone }: {
     if (confirmed && !Number.isNaN(at.getTime())) unassign.mutate()
   }}>
     <h4>Unassign {assignment.deviceName}</h4>
-    <label>End time<Input type="datetime-local" value={effective} onChange={event => setEffective(event.target.value)} /></label>
+    <label>End time<DateInput withTime value={effective} onChange={setEffective} /></label>
     <label>Reason (optional)<Input maxLength={256} value={reason} onChange={event => setReason(event.target.value)} /></label>
     <p className="muted">Readings up to this time stay with {device.name}. The logical device then has no hardware until you assign one, and
       the hardware does not get a new identity automatically.</p>

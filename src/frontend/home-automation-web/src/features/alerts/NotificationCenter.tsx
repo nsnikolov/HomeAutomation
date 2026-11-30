@@ -5,7 +5,7 @@ import { Link } from 'react-router'
 import { alertsApi, refreshNotifications, type BrowserNotification, type NotificationItem, type NotificationPage, type NotificationSummary } from '../../shared/alerts'
 import type { Property } from '../../shared/types'
 import { Button } from '../../shared/ui'
-import { formatMoment } from '../../shared/utils'
+import { formatDateTime } from '../../shared/dates'
 import { SeverityBadge } from './AlertBits'
 
 /** Event name the live connection uses to hand a browser notification to this page. */
@@ -115,7 +115,7 @@ export function NotificationBell({ property }: { property: Property }) {
         <Link className="bell-item" to={notificationLink(item)} onClick={() => { setOpen(false); void reads.markOne(item) }}>
           <SeverityBadge severity={item.severity} />
           <span className="bell-title">{item.title}</span>
-          <small className="muted">{item.propertyName} · {formatMoment(item.createdAt, property.timeZone)}
+          <small className="muted">{item.propertyName} · {formatDateTime(item.createdAt, property.timeZone)}
             {item.readAt ? '' : <> · <span className="unread-label">Unread</span></>}</small>
         </Link>
       </li>)}</ul>
@@ -134,7 +134,7 @@ export function CriticalBanner({ property }: { property: Property }) {
   return <div className="critical-banner" role="alert">
     <SeverityBadge severity="critical" />
     <ul>{incidents.map(incident => <li key={incident.id}>
-      <strong>{incident.title}</strong> · {incident.propertyName} · since {formatMoment(incident.startedAt, property.timeZone)}
+      <strong>{incident.title}</strong> · {incident.propertyName} · since {formatDateTime(incident.startedAt, property.timeZone)}
       {incident.acknowledgedAt ? ' · Acknowledged' : ''}{' '}
       <Link className="text-link" to={`/properties/${incident.propertyId}/alerts?incident=${incident.id}`}>View incident</Link>
     </li>)}</ul>

@@ -1,3 +1,4 @@
+import { formatTime } from '../../shared/dates'
 import { cloneElement, createContext, useContext, type ReactElement } from 'react'
 import {
   Area, Bar, BarChart, CartesianGrid, Cell, ComposedChart, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis,
@@ -172,7 +173,7 @@ export function RawChart({ rows, unit, aggregation, markers, start, end, timeZon
   timeZone: string; label: string
 }) {
   const boolean = aggregation === 'boolean'
-  const tick = (value: number) => new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', timeZone }).format(value)
+  const tick = (value: number) => formatTime(value, timeZone)
   return <ChartBox label={label}>
     <LineChart data={rows} margin={{ left: 4, right: 14, top: 12, bottom: 0 }}>
       <CartesianGrid vertical={false} stroke="#e5eaf0" strokeDasharray="4 4" />

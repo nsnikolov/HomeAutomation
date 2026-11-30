@@ -24,11 +24,12 @@ describe('property-local time', () => {
     expect(zonedToUtc('2026-03-29T03:30', sofia)).toBe(Date.parse('2026-03-29T01:30:00Z'))
   })
 
-  it('shows the UTC offset so a repeated local hour is unambiguous', () => {
+  it('shows local wall-clock time without a UTC offset, also for the repeated hour', () => {
     const first = formatInstant(Date.parse('2026-10-25T00:30:00Z'), sofia)
     const second = formatInstant(Date.parse('2026-10-25T01:30:00Z'), sofia)
-    expect(first).not.toBe(second)
-    expect(first.replace(/GMT.*$/, '')).toBe(second.replace(/GMT.*$/, ''))
+    expect(first).toBe('25.10.2026, 03:30')
+    expect(second).toBe('25.10.2026, 03:30')
+    expect(first).not.toMatch(/GMT|UTC/)
   })
 })
 

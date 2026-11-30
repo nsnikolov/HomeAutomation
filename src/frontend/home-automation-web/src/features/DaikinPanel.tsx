@@ -1,3 +1,4 @@
+import { PageHeader } from '../shared/PageHeader'
 import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router'
@@ -6,7 +7,8 @@ import { api, ApiError } from '../shared/api'
 import { ActionMenu } from '../shared/ActionMenu'
 import { ConfirmDialog } from '../shared/ConfirmDialog'
 import { Button, Card } from '../shared/ui'
-import { formatMoment, humanize } from '../shared/utils'
+import { humanize } from '../shared/utils'
+import { formatDateTime } from '../shared/dates'
 import type { DaikinDevice, DaikinOutcome, DaikinRange, Property } from '../shared/types'
 import { AssignHere } from './AssignHere'
 import { HistoryChart } from './Energy'
@@ -14,7 +16,9 @@ import { DeviceCardOrder, useDevicePreferences } from './DeviceCardOrder'
 import { TileIcon } from './TileIcon'
 import { Modal } from '../shared/Modal'
 import { energySummary } from './daikin/energy'
-import { CardHead, CardViewToggle, ControlFeedback, Details, ReadOnlyChip, StatusDot, useCardView, type Feedback } from './cards/CardParts'
+import { StatusDot } from '../shared/Freshness'
+import { useViewMode, ViewToggle } from '../shared/ViewToggle'
+import { CardHead, ControlFeedback, Details, ReadOnlyChip, type Feedback } from './cards/CardParts'
 import { ChoiceMenu } from './daikin/ChoiceMenu'
 import { FanIcon, HeatPumpGlyph, ModeIcon, Spinner } from './daikin/icons'
 import {
@@ -67,18 +71,16 @@ export function DaikinPanel({ property }: { property: Property }) {
     onSettled: () => cache.invalidateQueries({ queryKey: key }),
   })
   const [confirming, setConfirming] = useState<'reconnect' | 'disconnect' | null>(null)
-  const [view, changeView] = useCardView(daikinViewKey)
+  const [view, changeView] = useViewMode(daikinViewKey)
   const summary = state ? daikinSummary(state.devices) : null
 
   return <section aria-label="Daikin ONECTA">
-    <div className="page-heading"><h1>Daikin ONECTA</h1>
-      <p>{query.isError ? 'ONECTA status could not be loaded.' : state ? statusText[state.status] ?? humanize(state.status) : 'Loading ONECTA…'}</p>
-      {summary && <p className="daikin-summary">{summaryText(summary)}</p>}
-      {state?.lastSuccess && <p>Last synchronized {formatMoment(state.lastSuccess, property.timeZone)}</p>}
-    </div>
-    <div className="daikin-toolbar">
-      {!!(state?.devices.length) && <CardViewToggle view={view} onChange={changeView} />}
-      {state?.manage && <div className="filters">
+    <PageHeader title="Daikin ONECTA"
+      status={<p>{query.isError ? 'ONECTA status could not be loaded.' : state ? statusText[state.status] ?? humanize(state.status) : 'Loading ONECTA…'}</p>}
+      summary={summary && summaryText(summary)}
+      sync={state?.lastSuccess && <p>Last synchronized {formatDateTime(state.lastSuccess, property.timeZone)}</p>}
+      view={!!(state?.devices.length) && <ViewToggle value={view} onChange={changeView} />}
+      actions={state?.manage && <div className="filters">
         {params.get('onecta') === 'finish' && <Button onClick={() => action.mutate('complete')} disabled={action.isPending}>Finish connecting</Button>}
         {state.status === 'disconnected'
           ? <Button variant="outline" onClick={() => action.mutate('connect')} disabled={action.isPending}>Connect account</Button>
@@ -90,8 +92,7 @@ export function DaikinPanel({ property }: { property: Property }) {
             ]} />
           </>}
         {action.isError && <p role="alert">ONECTA account action failed. Check the connection status.</p>}
-      </div>}
-    </div>
+      </div>} />
     <ConfirmDialog open={confirming === 'reconnect'} title="Reconnect the ONECTA account?" confirmLabel="Continue to Daikin"
       onCancel={() => setConfirming(null)} onConfirm={async () => { await action.mutateAsync('connect') }}
       errorText={() => 'ONECTA reconnection could not start. Check the connection status and try again.'}>
@@ -141,9 +142,9 @@ function OutdoorLine({ device }: { device: DaikinDevice }) {
 function sourceRows(device: DaikinDevice, timeZone: string): [string, ReactNode][] {
   return [
     ['Модел', device.model || '—'],
-    [device.sourceAt ? 'Наблюдение от устройството' : 'Снимка от облака', formatMoment(device.observedAt, timeZone)],
+    [device.sourceAt ? 'Наблюдение от устройството' : 'Снимка от облака', formatDateTime(device.observedAt, timeZone)],
     ...(device.sourceAt && device.providerReceivedAt
-      ? [['Последно успешно четене', formatMoment(device.providerReceivedAt, timeZone)] as [string, ReactNode]] : []),
+      ? [['Последно успешно четене', formatDateTime(device.providerReceivedAt, timeZone)] as [string, ReactNode]] : []),
   ]
 }
 

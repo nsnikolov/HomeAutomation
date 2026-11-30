@@ -229,6 +229,30 @@ describe('page', () => {
     await waitFor(() => expect(update).toHaveBeenCalledExactlyOnceWith(1, 'disconnect'))
   })
 
+  it('reports Force Refresh results in a toast instead of a lingering line', async () => {
+    const update = vi.spyOn(api, 'updateEwelink').mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new ApiError(429, 'rateLimited'))
+    vi.spyOn(api, 'ewelink').mockResolvedValue(state([relay()]))
+    view()
+    fireEvent.click(await screen.findByRole('button', { name: 'Force Refresh' }))
+    expect((await screen.findByText('Refresh succeeded.')).closest('.toast')).toHaveAttribute('role', 'status')
+    fireEvent.click(screen.getByRole('button', { name: 'Force Refresh' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Refresh rate-limited. eWeLink temporarily limited requests.')
+    fireEvent.click(within(alert).getByRole('button', { name: 'Затвори' }))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(update).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps long card names on one line with the full name as a tooltip', async () => {
+    vi.spyOn(api, 'ewelink').mockResolvedValue(state([relay({ name: 'Heatpump outdoor unit with a long name' })]))
+    view()
+    const name = await screen.findByRole('heading', { name: 'Heatpump outdoor unit with a long name' })
+    expect(name).toHaveAttribute('title', 'Heatpump outdoor unit with a long name')
+    expect(name).toHaveClass('daikin-name')
+    expect(screen.getByRole('img', { name: 'Иска потвърждение' }).closest('.daikin-power-wrap')).not.toBeNull()
+  })
+
   it('submits viewer presence only while visible', async () => {
     const send = vi.fn(async (_active: boolean) => {})
     vi.mocked(api.prepareEwelinkElectricalViewer).mockResolvedValue(send)

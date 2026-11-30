@@ -1,3 +1,4 @@
+import { formatCalendarDate, formatCalendarMonth, formatDateTime, formatDayTime, formatTime } from '../../shared/dates'
 import type { HistoryBucket, HistoryQuality, LogicalHistorySegment, LogicalRawPoint, MetricAggregation } from '../../shared/types'
 import type { LogicalHistoryRequest } from '../../shared/api'
 
@@ -80,37 +81,18 @@ export function localInput(instant: number, timeZone: string) {
   return `${parts.year}-${pad(parts.month)}-${pad(parts.day)}T${pad(parts.hour)}:${pad(parts.minute)}`
 }
 
-const formatters = new Map<string, Intl.DateTimeFormat>()
-function formatter(timeZone: string, kind: string, options: Intl.DateTimeFormatOptions) {
-  const key = `${timeZone}|${kind}`
-  let value = formatters.get(key)
-  if (!value) {
-    value = new Intl.DateTimeFormat(undefined, { ...options, timeZone })
-    formatters.set(key, value)
-  }
-  return value
-}
-
-/** Date and time with the UTC offset, so a repeated local hour on a DST change stays unambiguous. */
+/** “30.11.2026, 13:35” in the property zone, the app-wide format (no UTC offset is shown). */
 export function formatInstant(instant: number, timeZone: string) {
-  // dateStyle and timeStyle cannot be combined with timeZoneName, so the fields are listed explicitly.
-  return formatter(timeZone, 'instant', {
-    year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'shortOffset',
-  }).format(instant)
+  return formatDateTime(instant, timeZone)
 }
 
-export function formatDate(date: string) {
-  return formatter('UTC', 'date', { dateStyle: 'medium' }).format(Date.parse(`${date}T12:00:00Z`))
-}
-
-export function formatMonth(month: string) {
-  return formatter('UTC', 'month', { year: 'numeric', month: 'short' }).format(Date.parse(`${month}-15T12:00:00Z`))
-}
+export const formatDate = formatCalendarDate
+export const formatMonth = formatCalendarMonth
 
 export function bucketLabel(bucket: HistoryBucket, resolution: ViewResolution, timeZone: string) {
   if (resolution === 'month' && bucket.date) return formatMonth(bucket.date.slice(0, 7))
   if (resolution === 'day' && bucket.date) return formatDate(bucket.date)
-  return formatter(timeZone, 'axis', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(Date.parse(bucket.start))
+  return formatDayTime(bucket.start, timeZone)
 }
 
 export function bucketTitle(bucket: HistoryBucket, resolution: ViewResolution, timeZone: string) {
@@ -119,7 +101,7 @@ export function bucketTitle(bucket: HistoryBucket, resolution: ViewResolution, t
     const hours = Math.round(bucket.durationSeconds / 3600)
     return hours === 24 ? formatDate(bucket.date) : `${formatDate(bucket.date)} (${hours}-hour day)`
   }
-  return `${formatInstant(Date.parse(bucket.start), timeZone)} – ${formatter(timeZone, 'end', { timeStyle: 'short' }).format(Date.parse(bucket.end))}`
+  return `${formatInstant(Date.parse(bucket.start), timeZone)} – ${formatTime(bucket.end, timeZone)}`
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

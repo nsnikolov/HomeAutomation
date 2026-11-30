@@ -99,7 +99,7 @@ describe('logical devices', () => {
     expect(within(select).getByRole('option', { name: /Thermometer .*no matching measurement/ })).toBeDisabled()
     expect(within(select).queryByRole('option', { name: /Tongou PSF-X67/ })).not.toBeInTheDocument()
     fireEvent.change(select, { target: { value: '9' } })
-    fireEvent.change(within(form).getByLabelText('Replacement time'), { target: { value: '2026-11-26T14:37' } })
+    fireEvent.change(within(form).getByLabelText('Replacement time'), { target: { value: '26.11.2026 14:37' } })
     fireEvent.change(within(form).getByLabelText('Reason (optional)'), { target: { value: 'Relay failed' } })
 
     const differences = within(form).getByRole('region', { name: 'Capability differences' })
@@ -260,7 +260,7 @@ describe('logical device management', () => {
 
     const form = await screen.findByRole('form', { name: 'Replace the device of Heat pump power meter' })
     expect(await within(form).findByRole('combobox', { name: 'Replacement device' })).toHaveValue('9')
-    fireEvent.change(within(form).getByLabelText('Replacement time'), { target: { value: '2026-11-26T14:37' } })
+    fireEvent.change(within(form).getByLabelText('Replacement time'), { target: { value: '26.11.2026 14:37' } })
     const effect = await within(form).findByRole('region', { name: 'Effect on Sonoff POWR3' })
     expect(within(effect).getByText(/created automatically when the hardware was discovered/)).toBeInTheDocument()
     expect(within(effect).getByRole('alert')).toHaveTextContent(/14 readings .* stay with Sonoff POWR3/)
@@ -292,7 +292,7 @@ describe('logical device management', () => {
     fireEvent.click(within(empty).getByRole('button', { name: 'Assign device' }))
     const form = within(empty).getByRole('form', { name: 'Assign a device to Loft thermometer' })
     fireEvent.change(await within(form).findByRole('combobox', { name: 'Physical device' }), { target: { value: '30' } })
-    fireEvent.change(within(form).getByLabelText('Start time'), { target: { value: '2026-11-25T09:00' } })
+    fireEvent.change(within(form).getByLabelText('Start time'), { target: { value: '25.11.2026 09:00' } })
     fireEvent.click(within(form).getByLabelText(/I confirm that Tuya probe belongs to Loft thermometer/))
     fireEvent.click(within(form).getByRole('button', { name: 'Save assignment' }))
     await waitFor(() => expect(assign).toHaveBeenCalledWith(3, 5, {
@@ -302,7 +302,7 @@ describe('logical device management', () => {
     const meter = screen.getByRole('heading', { name: 'Heat pump power meter' }).closest('.detail-card') as HTMLElement
     fireEvent.click(within(meter).getByRole('button', { name: 'Unassign' }))
     const end = within(meter).getByRole('form', { name: 'Unassign Tongou PSF-X67 from Heat pump power meter' })
-    fireEvent.change(within(end).getByLabelText('End time'), { target: { value: '2026-11-26T08:15' } })
+    fireEvent.change(within(end).getByLabelText('End time'), { target: { value: '26.11.2026 08:15' } })
     const submit = within(end).getByRole('button', { name: 'Unassign' })
     expect(submit).toBeDisabled()
     fireEvent.click(within(end).getByLabelText(/stopped serving Heat pump power meter/))

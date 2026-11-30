@@ -7,13 +7,17 @@ import { ActionMenu, type ActionMenuItem } from '../shared/ActionMenu'
 import { ConfirmDialog } from '../shared/ConfirmDialog'
 import type { EwelinkDevice, Metric, Property, Reading } from '../shared/types'
 import { Button, Card } from '../shared/ui'
-import { formatMoment } from '../shared/utils'
+import { formatDateTime } from '../shared/dates'
 import { AssignHere } from './AssignHere'
 import { DeviceCardOrder, useDevicePreferences } from './DeviceCardOrder'
 import { formatReading } from './Devices'
 import { CurrentGlyph, TileIcon, VoltageGlyph } from './TileIcon'
-import { ago, CardHead, CardViewToggle, ControlFeedback, Details, ReadingValue, ReadOnlyChip, StaleChip, StatusDot, SyncLine,
-  useCardView, type Feedback, type StatusTone } from './cards/CardParts'
+import { formatRelative } from '../shared/dates'
+import { FreshnessChip, StatusDot, type StatusTone } from '../shared/Freshness'
+import { PageHeader, SyncLine } from '../shared/PageHeader'
+import { useToast } from '../shared/Toast'
+import { useViewMode, ViewToggle } from '../shared/ViewToggle'
+import { CardHead, ControlFeedback, Details, ReadingValue, ReadOnlyChip, type Feedback } from './cards/CardParts'
 import { Spinner } from './daikin/icons'
 import { DeviceKindIcon } from './ewelink/icons'
 import { TodayEnergy } from './ewelink/TodayEnergy'
@@ -105,38 +109,39 @@ export function EwelinkPanel({ property }: { property: Property }) {
     },
     onSettled: () => cache.invalidateQueries({ queryKey: key }),
   })
-  const [cardView, setCardView] = useCardView(ewelinkViewKey)
+  const [cardView, setCardView] = useViewMode(ewelinkViewKey)
   const [confirmDisconnect, setConfirmDisconnect] = useState(false)
   const connected = view?.status !== 'disconnected'
   const errorCode = action.error instanceof ApiError ? action.error.code : undefined
-  const refreshResult = action.variables === 'refresh'
-    ? action.isSuccess ? 'Refresh succeeded.'
-      : action.isError ? errorCode === 'syncDeferred' ? 'Refresh deferred.'
-        : action.error instanceof ApiError && action.error.status === 429 ? 'Refresh rate-limited.'
-          : 'Refresh failed.'
-        : null
-    : null
+  const toast = useToast()
+  function refresh() {
+    action.mutate('refresh', {
+      onSuccess: () => toast.show('Refresh succeeded.'),
+      onError: error => {
+        const code = error instanceof ApiError ? error.code : undefined
+        const text = code === 'syncDeferred' ? 'Refresh deferred.'
+          : error instanceof ApiError && error.status === 429 ? 'Refresh rate-limited.' : 'Refresh failed.'
+        toast.show([text, code && statuses[code]].filter(Boolean).join(' '), code === 'syncDeferred' ? 'info' : 'error')
+      },
+    })
+  }
   const quietStatus = view?.status === 'connected' || view?.status === 'partial'
   return <section aria-label="eWeLink Cloud">
-    <div className="page-heading"><h1>eWeLink Cloud</h1>
-      {(!view || !quietStatus || query.isError) && <p role="status">{query.isError ? 'eWeLink status could not be loaded.'
+    <PageHeader title="eWeLink Cloud"
+      status={(!view || !quietStatus || query.isError) && <p role="status">{query.isError ? 'eWeLink status could not be loaded.'
         : view ? statuses[view.status] ?? 'eWeLink could not synchronize.' : 'Loading eWeLink…'}</p>}
-      {!!view?.devices.length && <p className="daikin-summary">{ewelinkSummary(view.devices)}</p>}
-      {view && connected && <SyncLine lastSuccess={view.lastSuccess} nextSync={view.nextSync} timeZone={property.timeZone}
+      summary={!!view?.devices.length && ewelinkSummary(view.devices)}
+      sync={view && connected && <SyncLine lastSuccess={view.lastSuccess} nextSync={view.nextSync} timeZone={property.timeZone}
         partial={view.status === 'partial' ? statuses.partial : null}
-        title={view.lastAttempt ? `Последен опит ${formatMoment(view.lastAttempt, property.timeZone)}` : undefined} />}
-    </div>
-    {params.get('connect') === 'failed' && <p role="alert">eWeLink could not complete the connection or initial discovery.</p>}
-    {params.get('connect') === 'success' && <p>eWeLink authorization completed.</p>}
-    <div className="daikin-toolbar">
-      {!!view?.devices.length && <CardViewToggle view={cardView} onChange={setCardView} />}
-      {view?.manage && <div className="filters">
+        title={view.lastAttempt ? `Последен опит ${formatDateTime(view.lastAttempt, property.timeZone)}` : undefined} />}
+      view={!!view?.devices.length && <ViewToggle value={cardView} onChange={setCardView} />}
+      actions={view?.manage && <div className="filters">
         {(!connected || view.status === 'reauthorizationRequired') &&
           <Button onClick={() => action.mutate('connect')} disabled={action.isPending}>
             {connected ? 'Reconnect account' : 'Connect account'}
           </Button>}
         {connected && <>
-          <Button variant="outline" onClick={() => action.mutate('refresh')}
+          <Button variant="outline" onClick={refresh}
             disabled={action.isPending || view.status === 'reauthorizationRequired'}>
             <RefreshCw size={16} aria-hidden className={action.isPending && action.variables === 'refresh' ? 'daikin-spinner' : undefined} />
             Force Refresh</Button>
@@ -144,11 +149,13 @@ export function EwelinkPanel({ property }: { property: Property }) {
             { label: 'Disconnect account…', destructive: true, disabled: action.isPending, onSelect: () => setConfirmDisconnect(true) },
           ]} />
         </>}
-        {refreshResult && <p role={action.isError ? 'alert' : 'status'}>{refreshResult} {errorCode && statuses[errorCode]}</p>}
         {action.isError && action.variables !== 'refresh' &&
           <p role="alert">{errorCode && statuses[errorCode] || 'eWeLink account action failed.'}</p>}
-      </div>}
-    </div>
+      </div>}>
+      {params.get('connect') === 'failed' && <p role="alert">eWeLink could not complete the connection or initial discovery.</p>}
+      {params.get('connect') === 'success' && <p>eWeLink authorization completed.</p>}
+    </PageHeader>
+    {toast.element}
     <ConfirmDialog open={confirmDisconnect} title="Disconnect the eWeLink account?" confirmLabel="Disconnect account" destructive
       onCancel={() => setConfirmDisconnect(false)}
       onConfirm={async () => { await action.mutateAsync('disconnect'); setConfirmDisconnect(false) }}
@@ -278,26 +285,29 @@ const EwelinkCard = memo(function EwelinkCard({ device, property, assignable, ma
     data-power={device.relayCapable && relay === false ? 'off' : undefined}>
     <CardHead icon={<DeviceKindIcon kind={device.icon} />} name={device.name}
       dot={<StatusDot tone={tone(device)} model={device.model} at={newest} timeZone={property.timeZone} />}>
-      {device.relayCapable && device.requiresRelayConfirmation &&
-        <span className="daikin-lock" role="img" aria-label="Иска потвърждение" title="Иска потвърждение"><ShieldCheck size={16} aria-hidden /></span>}
       {items.length > 0 && <ActionMenu label={`Действия за ${device.name}`} items={items} />}
-      {device.relayCapable && <button type="button" className="daikin-power" aria-pressed={relay === true}
-        aria-label={`${relay ? 'Изключи' : 'Включи'} ${device.name}`} aria-busy={busy || undefined}
-        title={locked ?? (relay ? 'Изключи' : 'Включи')}
-        disabled={!!locked || relay === null || command.isPending || preference.isPending} onClick={() => setRelay(!relay)}>
-        {busy ? <Spinner size={20} /> : writesOff ? <Lock size={18} aria-hidden /> : <Power size={20} aria-hidden />}
-      </button>}
+      {device.relayCapable && <span className="daikin-power-wrap">
+        <button type="button" className="daikin-power" aria-pressed={relay === true}
+          aria-label={`${relay ? 'Изключи' : 'Включи'} ${device.name}`} aria-busy={busy || undefined}
+          title={locked ?? (relay ? 'Изключи' : 'Включи')}
+          disabled={!!locked || relay === null || command.isPending || preference.isPending} onClick={() => setRelay(!relay)}>
+          {busy ? <Spinner size={20} /> : writesOff ? <Lock size={18} aria-hidden /> : <Power size={20} aria-hidden />}
+        </button>
+        {/* The confirmation shield sits on the power button's corner, so the name keeps its room in the head. */}
+        {device.requiresRelayConfirmation && <span className="daikin-power-badge" role="img" aria-label="Иска потвърждение"
+          title="Иска потвърждение"><ShieldCheck size={12} aria-hidden /></span>}
+      </span>}
     </CardHead>
     {!device.relayCapable && <ReadOnlyChip />}
     <ControlFeedback feedback={feedback} dismiss={setDismissed} />
     {(confirmation.isError || preference.isError) && <p className="daikin-feedback" data-kind="error" role="alert">
       {confirmation.isError ? 'Настройката за потвърждение не беше запазена.' : 'Управлението не беше променено. Опитай след текущата синхронизация.'}</p>}
-    {offline && <p className="ewelink-offline">Офлайн · последни данни {formatMoment(newest, property.timeZone)}</p>}
+    {offline && <p className="ewelink-offline">Офлайн · последни данни {formatDateTime(newest, property.timeZone)}</p>}
     <div className="ewelink-values" data-stale={stale || undefined}>
       {power ? <ReadingValue big tile={<TileIcon model={{ icon: 'power', tone: 'power' }} />} label="Активна мощност" text={shown(power)} />
         : temperature ? <ReadingValue big tile={<TileIcon model={{ icon: 'thermometer', tone: 'temperature' }} />} label="Температура" text={shown(temperature)} />
           : !humidity && <span className="muted">Няма данни за мощност</span>}
-      {stale && <StaleChip at={primary?.observedAt} timeZone={property.timeZone} />}
+      {stale && <FreshnessChip at={primary?.observedAt} timeZone={property.timeZone} />}
     </div>
     {(voltage || current || (temperature && humidity) || (!temperature && humidity)) && <p className="daikin-ambient" data-stale={stale || undefined}>
       {voltage && <span title="Напрежение"><VoltageGlyph size={15} aria-hidden /> {shown(voltage)}</span>}
@@ -312,7 +322,7 @@ const EwelinkCard = memo(function EwelinkCard({ device, property, assignable, ma
         setAsking(null)
         command.mutate({ on, confirmed: true })
       }}>
-      <p>Сега: {relay === null ? 'неизвестно' : relay ? 'включено' : 'изключено'}{power && ` · ${shown(power)}`}{stale && primary?.observedAt ? ` (${ago(primary.observedAt)})` : ''}</p>
+      <p>Сега: {relay === null ? 'неизвестно' : relay ? 'включено' : 'изключено'}{power && ` · ${shown(power)}`}{stale && primary?.observedAt ? ` (${formatRelative(primary.observedAt)})` : ''}</p>
     </ConfirmDialog>
     <ConfirmDialog open={askNoConfirmation} title="Без потвърждение?" confirmLabel="Продължи" cancelLabel="Отказ"
       onCancel={() => setAskNoConfirmation(false)}
@@ -323,7 +333,7 @@ const EwelinkCard = memo(function EwelinkCard({ device, property, assignable, ma
     {assignable && <AssignHere property={property.id} assign={() => api.assignEwelink(property.id, device.id, null)} />}
     <Details open={detailed} rows={[
       ['Модел', device.model || '—'],
-      ['Облачна снимка', formatMoment(device.seenAt, property.timeZone)],
+      ['Облачна снимка', formatDateTime(device.seenAt, property.timeZone)],
       ...(device.hasRelay ? [['Реле', <RelayDetail key="relay" device={device} timeZone={property.timeZone} />] as [string, ReactNode]] : []),
       ...measurementRows.filter(([metric]) => supported.includes(metric)).map(([metric, label]) =>
         [label, <MeasurementDetail key={metric} device={device} metric={metric} timeZone={property.timeZone} />] as [string, ReactNode]),
@@ -349,7 +359,7 @@ function RelayDetail({ device, timeZone }: { device: EwelinkDevice; timeZone: st
   const reported = relayState(device)
   return <>{reported === null ? '—' : reported ? 'Вкл.' : 'Изкл.'}
     {device.observedRelayAt && <small className="muted"> · {device.observedRelayQuality === 'fresh' ? 'на живо' : 'последно известно'} · <time
-      dateTime={device.observedRelayAt}>{formatMoment(device.observedRelayAt, timeZone)}</time></small>}</>
+      dateTime={device.observedRelayAt}>{formatDateTime(device.observedRelayAt, timeZone)}</time></small>}</>
 }
 
 function MeasurementDetail({ device, metric, timeZone }: { device: EwelinkDevice; metric: Metric; timeZone: string }) {
@@ -360,7 +370,7 @@ function MeasurementDetail({ device, metric, timeZone }: { device: EwelinkDevice
   const provenance = [lastKnown(device, reading) ? 'последно известно' : live ? 'на живо' : 'облачна снимка', server && 'получено от сървъра']
     .filter(Boolean).join(' · ')
   return <>{shown(reading)}{reading.observedAt && <small className="muted"> · {provenance} · <time
-    dateTime={reading.observedAt}>{formatMoment(reading.observedAt, timeZone)}</time></small>}</>
+    dateTime={reading.observedAt}>{formatDateTime(reading.observedAt, timeZone)}</time></small>}</>
 }
 
 /** True for a few seconds after this card's own command is confirmed. */
