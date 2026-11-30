@@ -177,6 +177,8 @@ Keep manual commands on provider pages and behind explicit authorization. Record
 
 ## Verification baseline
 
+- **Growatt flow alignment (2026-11-30)** — Inverter numbers share label and value rows, stale values and icons are muted, and Today cards share title, value and detail rows with a focusable solar-share tooltip. TypeScript and production build passed, all 227 frontend tests passed, and an isolated Chrome fixture confirmed alignment and equal Today card heights at 1440 and 390 px. See [result 0080](../prompt-results/0080-growatt-flow-card-alignment-result.md).
+
 - **eWeLink energy today** — Release build 0 warnings; 300 + 73 passed; on disposable MySQL 8.0.46 schemas migrated to 025, the device-energy, eWeLink, device-settings and heat-pump MySQL suites passed (18). Vitest 225 passed; production build passed.
 - **Altherma heating energy** — Release build 0 warnings; 296 + 73 passed with opt-in skips; the heat-pump energy MySQL test passed on a disposable MySQL 8.0.46 schema. Vitest 223 passed; production build passed. The array labels are inferred from the client library layout and still need comparing with the Onecta app.
 - **eWeLink confirmation and alerts** — Release build 0 warnings; 289 + 73 passed, 58 + 3 opt-in skips; on disposable MySQL 8.0.46 schemas the device-settings and five eWeLink MySQL tests passed, and a fresh `--migrate` applied 001–023. Vitest 220 passed; production build passed.

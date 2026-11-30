@@ -1,10 +1,12 @@
 // The Growatt power-flow view (prompt 0069). It renders the same Growatt state as the Details view and reuses its summary
 // (`solar`), PV generation state and device availability; it adds no request and no estimate of its own.
-import { Sun } from 'lucide-react'
+import { useId } from 'react'
+import { Battery as BatteryIcon, ChartPie, Info, PlugZap, Sun, UtilityPole } from 'lucide-react'
 import type { Device, GrowattState, InstallationValue, Reading } from '../../shared/types'
 import { Badge, Card } from '../../shared/ui'
 import { formatReading, metricLabels } from '../Devices'
 import { pvStatus } from '../GrowattPanel'
+import { Glyph, type GlyphProps } from '../TileIcon'
 import { batteryFlow, cloudOffline, dailyTotal, dataStatus, inverters, readingOf, solarShare } from './flow'
 import { Battery, GridTower, House, InverterBox, SolarPanel } from './illustrations'
 
@@ -140,7 +142,12 @@ function FlowLine({ area, axis, tone, direction, value, label }: {
 
 const kWh = (value: number | null) => value === null ? '—' : `${decimal.format(value)} kWh`
 
+function BatteryOutIcon(props: GlyphProps) {
+  return <Glyph {...props}><rect x="2" y="7" width="12" height="10" rx="2" /><path d="M14 12h8m-3-3 3 3-3 3" /></Glyph>
+}
+
 function TodayRow({ devices }: { devices: Device[] }) {
+  const shareTooltip = useId()
   const pv = dailyTotal(devices, 'pvEnergyToday')
   const consumption = dailyTotal(devices, 'outputEnergyToday')
   const discharged = dailyTotal(devices, 'batteryDischargedEnergyToday')
@@ -149,11 +156,18 @@ function TodayRow({ devices }: { devices: Device[] }) {
   return <section className="flow-today" aria-label="Днес">
     <h3>Днес</h3>
     <div className="flow-today-grid">
-      {([['Произведено от солар', kWh(pv.total), parts(pv), pv.partial], ['Консумация', kWh(consumption.total), parts(consumption), consumption.partial],
-        ['Разредено от батерия', kWh(discharged.total), parts(discharged), discharged.partial],
-        ['Дял на солара', share === null ? '—' : `${decimal.format(share)} %`, 'от консумацията (PV ÷ изход, най-много 100 %)', false]] as const)
-        .map(([label, value, detail, partial]) => <Card key={label} className="flow-today-card">
-          <span>{label}</span><strong>{value}{partial ? ' (частично)' : ''}</strong><small>{detail}</small>
+      {([['Произведено от солар', kWh(pv.total), parts(pv), pv.partial, Sun, 'solar'],
+        ['Консумация', kWh(consumption.total), parts(consumption), consumption.partial, PlugZap, 'home'],
+        ['Разредено от батерия', kWh(discharged.total), parts(discharged), discharged.partial, BatteryOutIcon, 'battery'],
+        ['Дял на солара', share === null ? '—' : `${decimal.format(share)} %`, 'от консумацията', false, ChartPie, 'solar']] as const)
+        .map(([label, value, detail, partial, Icon, tone]) => <Card key={label} className="flow-today-card">
+          <span className="flow-card-label"><Icon className={`flow-card-icon flow-icon-${tone}`} size={16} aria-hidden />{label}</span>
+          <strong>{value}{partial ? ' (частично)' : ''}</strong>
+          <small>{detail}{Icon === ChartPie && <span className="flow-share-help">
+            <span tabIndex={0} className="flow-share-help-trigger" aria-label="Как се изчислява делът на солара"
+              aria-describedby={shareTooltip} role="img"><Info size={14} aria-hidden /></span>
+            <span className="flow-share-tooltip" id={shareTooltip} role="tooltip">от консумацията (PV ÷ изход, най-много 100 %)</span>
+          </span>}</small>
         </Card>)}
     </div>
   </section>
@@ -162,6 +176,12 @@ function TodayRow({ devices }: { devices: Device[] }) {
 const statusText = { online: 'Онлайн', stale: 'Остарели данни', offline: 'Офлайн', unknown: 'Неизвестно' } as const
 const statusTone = { online: 'good', stale: 'warn', offline: 'neutral', unknown: 'neutral' } as const
 const mainMetrics = ['activePower', 'acInputPower', 'batteryPower', 'inverterLoadPercent'] as const
+const inverterNumbers = [
+  ['Товар', 'activePower', PlugZap, 'home'],
+  ['Внос от мрежата', 'acInputPower', UtilityPole, 'grid'],
+  ['Батерия', 'batteryPower', BatteryIcon, 'battery'],
+  ['Солар', 'pvPower', Sun, 'solar'],
+] as const
 
 function valueOf(reading: Reading | undefined) {
   if (!reading || reading.quality === 'missing') return '—'
@@ -185,11 +205,13 @@ function InverterCard({ device }: { device: Device }) {
       <Badge className={`tone-${device.faultCode ? 'bad' : statusTone[availability]}`}><i />{device.faultCode ? 'Грешка' : statusText[availability]}</Badge>
     </div>
     <dl className="flow-inverter-numbers">
-      <div><dt>Товар</dt><dd>{valueOf(readingOf(device, 'activePower'))}</dd></div>
-      <div><dt>Внос от мрежата</dt><dd>{valueOf(readingOf(device, 'acInputPower'))}</dd></div>
-      <div><dt>Батерия</dt><dd>{batteryText(readingOf(device, 'batteryPower'))}</dd></div>
-      {/* This inverter's own PV input power, formatted exactly like “PV input power” in Details (0–10 W shows as 0 W). */}
-      <div className="flow-inverter-solar"><dt><Sun size={13} aria-hidden />Солар</dt><dd>{valueOf(readingOf(device, 'pvPower'))}</dd></div>
+      {inverterNumbers.map(([label, metric, Icon, tone]) => {
+        const reading = readingOf(device, metric)
+        return <div key={metric} className="flow-inverter-number" data-stale={reading?.quality === 'stale' || undefined}>
+          <dt className="flow-card-label"><Icon className={`flow-card-icon flow-icon-${tone}`} size={16} aria-hidden />{label}</dt>
+          <dd>{metric === 'batteryPower' ? batteryText(reading) : valueOf(reading)}</dd>
+        </div>
+      })}
     </dl>
     <div className="flow-load">
       <span>Натоварване {percent === null ? '—' : `${decimal.format(percent)} %`}</span>

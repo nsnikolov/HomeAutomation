@@ -77,11 +77,26 @@ describe('Power-flow view', () => {
     expect(today.getByText('Консумация').parentElement).toHaveTextContent('4.3 kWh (частично)Master 4.3 kWh + Slave —')
     expect(today.getByText('Разредено от батерия').parentElement).toHaveTextContent('—')
     expect(today.getByText('Дял на солара').parentElement).toHaveTextContent('100 %')
+    for (const label of ['Произведено от солар', 'Консумация', 'Разредено от батерия', 'Дял на солара']) {
+      expect(today.getByText(label).querySelector('svg')).toHaveAttribute('width', '16')
+    }
+    const shareHelp = today.getByRole('img', { name: 'Как се изчислява делът на солара' })
+    expect(shareHelp).toHaveAccessibleDescription('от консумацията (PV ÷ изход, най-много 100 %)')
+    expect(today.getByText('от консумацията', { selector: 'small' })).toBeInTheDocument()
     const master = within(screen.getByRole('region', { name: 'Growatt master' }))
     expect(master.getByText('Онлайн')).toBeInTheDocument()
     expect(master.getByText('Товар').nextElementSibling).toHaveTextContent('300 W')
     expect(master.getByText('Внос от мрежата').nextElementSibling).toHaveTextContent('387 W')
     expect(master.getByText('Батерия').nextElementSibling).toHaveTextContent('Зарежда 63 W')
+    for (const name of ['Growatt master', 'Growatt slave']) {
+      const card = within(screen.getByRole('region', { name }))
+      for (const [label, tone] of [['Товар', 'home'], ['Внос от мрежата', 'grid'], ['Батерия', 'battery'], ['Солар', 'solar']]) {
+        const term = card.getByText(label, { selector: 'dt' })
+        expect(term.querySelector('svg')).toHaveClass(`flow-icon-${tone}`)
+        expect(term.querySelector('svg')).toHaveAttribute('width', '16')
+        expect(term.nextElementSibling?.tagName).toBe('DD')
+      }
+    }
     expect(master.getByRole('meter', { name: 'Натоварване на Growatt master' })).toHaveAttribute('aria-valuenow', '23')
     expect(master.getByText('Всички показания')).toBeInTheDocument()
   })
@@ -167,6 +182,8 @@ describe('Flow and Details switch', () => {
     render(<GrowattFlow result={stale} timeZone="Europe/Sofia" />)
     const card = within(screen.getByRole('region', { name: 'Growatt master' }))
     expect(card.getByText('Солар').nextElementSibling).toHaveTextContent(/W \(остаряло\)$/)
+    expect(card.getByText('Солар').parentElement).toHaveAttribute('data-stale', 'true')
+    expect(card.getByText('Товар').parentElement).not.toHaveAttribute('data-stale')
     // The other numbers use the same marker, so stale PV looks like stale load or import.
     expect(card.getByText('Товар').nextElementSibling).not.toHaveTextContent('остаряло')
   })
