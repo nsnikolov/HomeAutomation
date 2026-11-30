@@ -12,8 +12,8 @@ import { AssignHere } from './AssignHere'
 import { DeviceCardOrder, useDevicePreferences } from './DeviceCardOrder'
 import { formatReading } from './Devices'
 import { CurrentGlyph, TileIcon, VoltageGlyph } from './TileIcon'
-import { ago, CardHead, CardViewToggle, ControlFeedback, Details, lastData, ReadOnlyChip, StatusDot, useCardView,
-  type Feedback, type StatusTone } from './cards/CardParts'
+import { ago, CardHead, CardViewToggle, ControlFeedback, Details, ReadingValue, ReadOnlyChip, StaleChip, StatusDot, SyncLine,
+  useCardView, type Feedback, type StatusTone } from './cards/CardParts'
 import { Spinner } from './daikin/icons'
 import { DeviceKindIcon } from './ewelink/icons'
 import { TodayEnergy } from './ewelink/TodayEnergy'
@@ -122,12 +122,9 @@ export function EwelinkPanel({ property }: { property: Property }) {
       {(!view || !quietStatus || query.isError) && <p role="status">{query.isError ? 'eWeLink status could not be loaded.'
         : view ? statuses[view.status] ?? 'eWeLink could not synchronize.' : 'Loading eWeLink…'}</p>}
       {!!view?.devices.length && <p className="daikin-summary">{ewelinkSummary(view.devices)}</p>}
-      {view && connected && <p className="ewelink-sync"
-        title={view.lastAttempt ? `Последен опит ${formatMoment(view.lastAttempt, property.timeZone)}` : undefined}>
-        Синхронизирано {lastData(view.lastSuccess, property.timeZone)}
-        {view.nextSync && <> · следваща {lastData(view.nextSync, property.timeZone)}</>}
-        {view.status === 'partial' && <span className="daikin-chip" data-tone="warn" title={statuses.partial}>Частични данни</span>}
-      </p>}
+      {view && connected && <SyncLine lastSuccess={view.lastSuccess} nextSync={view.nextSync} timeZone={property.timeZone}
+        partial={view.status === 'partial' ? statuses.partial : null}
+        title={view.lastAttempt ? `Последен опит ${formatMoment(view.lastAttempt, property.timeZone)}` : undefined} />}
     </div>
     {params.get('connect') === 'failed' && <p role="alert">eWeLink could not complete the connection or initial discovery.</p>}
     {params.get('connect') === 'success' && <p>eWeLink authorization completed.</p>}
@@ -297,11 +294,10 @@ const EwelinkCard = memo(function EwelinkCard({ device, property, assignable, ma
       {confirmation.isError ? 'Настройката за потвърждение не беше запазена.' : 'Управлението не беше променено. Опитай след текущата синхронизация.'}</p>}
     {offline && <p className="ewelink-offline">Офлайн · последни данни {formatMoment(newest, property.timeZone)}</p>}
     <div className="ewelink-values" data-stale={stale || undefined}>
-      {power ? <Value big tile={<TileIcon model={{ icon: 'power', tone: 'power' }} />} label="Активна мощност" text={shown(power)} />
-        : temperature ? <Value big tile={<TileIcon model={{ icon: 'thermometer', tone: 'temperature' }} />} label="Температура" text={shown(temperature)} />
+      {power ? <ReadingValue big tile={<TileIcon model={{ icon: 'power', tone: 'power' }} />} label="Активна мощност" text={shown(power)} />
+        : temperature ? <ReadingValue big tile={<TileIcon model={{ icon: 'thermometer', tone: 'temperature' }} />} label="Температура" text={shown(temperature)} />
           : !humidity && <span className="muted">Няма данни за мощност</span>}
-      {stale && primary?.observedAt && <span className="daikin-chip" data-tone="warn"
-        title={`Последни данни ${formatMoment(primary.observedAt, property.timeZone)}`}>{ago(primary.observedAt)}</span>}
+      {stale && <StaleChip at={primary?.observedAt} timeZone={property.timeZone} />}
     </div>
     {(voltage || current || (temperature && humidity) || (!temperature && humidity)) && <p className="daikin-ambient" data-stale={stale || undefined}>
       {voltage && <span title="Напрежение"><VoltageGlyph size={15} aria-hidden /> {shown(voltage)}</span>}
@@ -348,11 +344,6 @@ const measurementRows = [
   ['temperature', 'Температура'], ['humidity', 'Влажност'], ['activePower', 'Активна мощност'],
   ['voltage', 'Напрежение'], ['current', 'Ток'], ['energy', 'Натрупана енергия'],
 ] as const
-
-function Value({ tile, label, text, big }: { tile: ReactNode; label: string; text: string; big?: boolean }) {
-  return <div className="daikin-reading" title={label}>{tile}<span className="sr-only">{label}: </span>
-    <strong className={big ? 'daikin-big' : undefined}>{text}</strong></div>
-}
 
 function RelayDetail({ device, timeZone }: { device: EwelinkDevice; timeZone: string }) {
   const reported = relayState(device)

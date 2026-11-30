@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from 'react'
 import { Check, Eye, RotateCcw, X } from 'lucide-react'
+import { formatMoment } from '../../shared/utils'
 
-/** Building blocks shared by the compact provider device cards (Daikin ONECTA, eWeLink). */
+/** Building blocks shared by the compact provider device cards (Daikin ONECTA, eWeLink, Smart Life / Tuya). */
 
 export type CardView = 'compact' | 'detailed'
 export type StatusTone = 'ok' | 'stale' | 'offline'
@@ -49,6 +50,30 @@ export function ago(at: string | null | undefined, now = Date.now()) {
 export function StatusDot({ tone, model, at, timeZone }: { tone: StatusTone; model?: string | null; at: string | null | undefined; timeZone: string }) {
   const text = [statusLabels[tone], model || null, `Последни данни: ${lastData(at, timeZone)}`].filter(Boolean).join(' · ')
   return <span className="daikin-dot" data-tone={tone} role="img" aria-label={text} title={text} />
+}
+
+/** A yellow “преди 2 ч” chip beside a value that is no longer current; the full local time is in the tooltip. */
+export function StaleChip({ at, timeZone }: { at: string | null | undefined; timeZone: string }) {
+  const age = ago(at)
+  if (!at || !age) return null
+  return <span className="daikin-chip" data-tone="warn" title={`Последни данни ${formatMoment(at, timeZone)}`}>{age}</span>
+}
+
+/** “Синхронизирано 12:26 · следваща 12:56” and, for a partial result, a “Частични данни” chip explaining it in its tooltip. */
+export function SyncLine({ lastSuccess, nextSync, timeZone, partial, title }: {
+  lastSuccess: string | null | undefined; nextSync?: string | null; timeZone: string; partial?: string | null; title?: string
+}) {
+  return <p className="ewelink-sync" title={title}>
+    Синхронизирано {lastData(lastSuccess, timeZone)}
+    {nextSync && <> · следваща {lastData(nextSync, timeZone)}</>}
+    {partial && <span className="daikin-chip" data-tone="warn" title={partial}>Частични данни</span>}
+  </p>
+}
+
+/** A value with its decorative tone badge; the label is read out by screen readers and shown as a tooltip. */
+export function ReadingValue({ tile, label, text, big }: { tile: ReactNode; label: string; text: string; big?: boolean }) {
+  return <div className="daikin-reading" title={label}>{tile}<span className="sr-only">{label}: </span>
+    <strong className={big ? 'daikin-big' : undefined}>{text}</strong></div>
 }
 
 export function CardHead({ icon, name, dot, children }: { icon: ReactNode; name: string; dot: ReactNode; children?: ReactNode }) {

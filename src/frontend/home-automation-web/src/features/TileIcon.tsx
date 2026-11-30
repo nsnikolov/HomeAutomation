@@ -11,7 +11,7 @@ export function Glyph({ size = 18, children, ...props }: GlyphProps) {
   return <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none"
     stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" {...props}>{children}</svg>
 }
-const thermometerBody = 'M10 4v10.54a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z'
+export const thermometerBody = 'M10 4v10.54a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z'
 
 export function WaterThermometerGlyph(props: GlyphProps) {
   return <Glyph {...props}><path d={thermometerBody} /><path d="M14 9q2-2 4 0t4 0" /><path d="M14 14q2-2 4 0t4 0" /></Glyph>

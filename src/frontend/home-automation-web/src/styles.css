@@ -659,6 +659,31 @@ h3 { font-size: .98rem; font-weight: 650; }
 .action-menu-check { display: inline-block; width: 1.2em; color: var(--green); font-weight: 700; }
 .ewelink-card .daikin-name { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
 
+/* Smart Life / Tuya page: the shared card layout plus a compact one-line list for unassigned devices. */
+.tuya-values .daikin-reading strong:not(.daikin-big) { font-size: 1.15rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+.tuya-battery { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; color: #3e4c5a; font-size: .82rem;
+  font-weight: 650; font-variant-numeric: tabular-nums; }
+.tuya-battery.daikin-chip { align-self: center; }
+.tuya-battery[data-stale]:not(.daikin-chip), .daikin-ambient [data-stale] { color: #5f6b78; }
+.tuya-card .action-menu-trigger, .tuya-row .action-menu-trigger { width: 40px; height: 40px; }
+.tuya-card .daikin-history-toggle, .tuya-row .button, .tuya-toolbar .button { min-height: 40px; }
+.tuya-hidden-toggle { min-height: 40px; padding: 0 4px; font-size: .84rem; }
+.tuya-rows li { min-height: 56px; }
+.tuya-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; width: 100%; min-width: 0; }
+.tuya-row-icon { width: 30px; height: 30px; }
+.tuya-row-name { flex: 0 1 auto; min-width: 0; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  font-size: .92rem; font-weight: 650; }
+.tuya-row-state { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.tuya-row-values { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; color: #3e4c5a; font-variant-numeric: tabular-nums; }
+.tuya-row-values > span { display: inline-flex; align-items: center; gap: 4px; }
+.tuya-row-values .tuya-battery { margin-left: 0; }
+.tuya-row-values[data-stale] { color: #5f6b78; }
+.tuya-row-end { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+.tuya-assign { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.tuya-assign p { font-size: .78rem; color: var(--chip-alarm-fg); }
+.tuya-row .daikin-details { flex-basis: 100%; margin-top: 0; }
+.tuya-row[data-offline] .tuya-row-icon { filter: grayscale(1); }
+
 /* Heat-pump consumption dialog. */
 .daikin-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .daikin-buttons > :not(button) { flex-basis: 100%; }

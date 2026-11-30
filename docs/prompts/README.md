@@ -82,3 +82,4 @@ This index lists substantial Codex development prompts in sequence. Each linked 
 78. 2026-11-30 · [Записване на резултатите от задачите в папка prompt-results](0078-prompt-results.md)
 79. 2026-11-30 · [Резултати от задачите на Codex](0079-codex-prompt-results.md)
 80. 2026-11-30 · [Подравняване и икони в Live Growatt „Поток“](0080-growatt-flow-card-alignment.md)
+81. 2026-11-30 · [Компактен дизайн на страницата Smart Life / Tuya](0081-tuya-compact-redesign.md)
