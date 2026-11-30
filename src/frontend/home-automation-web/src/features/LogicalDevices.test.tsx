@@ -1,4 +1,4 @@
-import { useState, type ComponentProps } from 'react'
+import type { ComponentProps } from 'react'
 import { webcrypto } from 'node:crypto'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -7,7 +7,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, LogicalApiError } from '../shared/api'
 import type { DashboardGroup, DashboardSource, LogicalDeviceList, PhysicalDevice, ReplacementCandidate } from '../shared/types'
 import { DashboardGroups } from './DashboardWidgets'
-import { defaultWidgetView, type WidgetView } from './dashboardWidgetViews'
 import { LogicalDevices } from './LogicalDevices'
 
 const property = { id: 3, name: 'Fixture', timeZone: 'Europe/Sofia' }
@@ -353,10 +352,8 @@ describe('logical device management', () => {
 })
 
 describe('logical dashboard sources', () => {
-  function Groups(props: Omit<ComponentProps<typeof DashboardGroups>, 'views' | 'onViewChange'>) {
-    const [views, setViews] = useState(new Map<string, WidgetView>())
-    return <DashboardGroups {...props} views={views} onViewChange={(id, change) =>
-      setViews(current => new Map(current).set(id, { ...(current.get(id) ?? defaultWidgetView), ...change }))} />
+  function Groups(props: ComponentProps<typeof DashboardGroups>) {
+    return <DashboardGroups mode="detailed" {...props} />
   }
 
   it('shows the current device reading and an explicit unavailable state for missing capabilities', () => {

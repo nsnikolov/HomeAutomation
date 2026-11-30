@@ -78,6 +78,8 @@ internal static class MonitoringDashboardEndpoints
                 DashboardSaveResult.Saved => Results.NoContent(),
                 DashboardSaveResult.Conflict => Results.Conflict(),
                 DashboardSaveResult.InvalidSource => Invalid("A selected measurement is no longer available for this property. Choose another source."),
+                DashboardSaveResult.TilesUnavailable => Results.Problem(statusCode: 503, title: "Dashboard tile settings are not available yet.",
+                    detail: "Tile types, sizes and extra sensors need database migration 026. Small single-value tiles can still be saved."),
                 _ => Results.Forbid()
             };
         }).WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(262_144));
@@ -117,6 +119,7 @@ internal static class MonitoringDashboardEndpoints
                         return "Custom measurement labels must contain 1 to 96 characters without control characters.";
                     if (!ValidColor(value))
                         return "Choose automatic coloring or a hexadecimal color with at least 4.5:1 contrast against the measurement tile.";
+                    if (TileError(value) is { } tileError) return tileError;
                 }
                 if (widget.NavigationSource is not null && !widget.Values.Any(value => value.SourceKey == widget.NavigationSource))
                     return "Choose a navigation destination from the widget's own measurements.";
@@ -127,6 +130,27 @@ internal static class MonitoringDashboardEndpoints
         bool Id(string? id) => Guid.TryParseExact(id, "D", out var guid) && id == guid.ToString("D") && ids.Add(id);
         static bool Title(string? title) => title is { Length: <= 96 } && !string.IsNullOrWhiteSpace(title) &&
             !title.Any(char.IsControl);
+    }
+
+    /// <summary>Variant, size and extra sensors of one tile: sums take 2–8 distinct sensors, value-with-target tiles one target.</summary>
+    private static string? TileError(DashboardValue value)
+    {
+        if (!DashboardValue.Variants.Contains(value.TileVariant)) return "Choose value, sum, value with target or status for each tile.";
+        if (!DashboardValue.Sizes.Contains(value.TileSize)) return "Choose a small, wide or large size for each tile.";
+        var parts = value.Parts ?? [];
+        if (parts.Any(part => part is null || part.SourceKey is not { Length: >= 1 and <= 192 } ||
+            part.SourceKey.Any(c => !char.IsAscii(c) || char.IsControl(c)))) return "Choose a valid source for each tile sensor.";
+        if (parts.Any(part => part.Label is not null && (part.Label.Length > 24 || string.IsNullOrWhiteSpace(part.Label) || part.Label.Any(char.IsControl))))
+            return "Short sensor labels must contain 1 to 24 characters without control characters.";
+        return value.TileVariant switch
+        {
+            "sum" when parts.Length is < 2 or > 8 => "A sum tile needs 2 to 8 sensors.",
+            "sum" when parts.Select(part => part.SourceKey).Distinct(StringComparer.Ordinal).Count() != parts.Length =>
+                "Each sensor of a sum tile can be added once.",
+            "valueTarget" when parts.Length != 1 => "A value-with-target tile needs exactly one target sensor.",
+            "value" or "status" when parts.Length != 0 => "Only sum and value-with-target tiles take extra sensors.",
+            _ => null,
+        };
     }
 
     private static bool ValidColor(DashboardValue value)

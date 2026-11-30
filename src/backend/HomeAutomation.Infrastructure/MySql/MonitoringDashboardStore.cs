@@ -3,6 +3,7 @@ using System.Text.Json;
 using Dapper;
 using HomeAutomation.Application;
 using HomeAutomation.Infrastructure.Tuya;
+using Microsoft.Extensions.Logging;
 using MySqlConnector;
 using static HomeAutomation.Infrastructure.MySql.Database;
 
@@ -18,8 +19,8 @@ public sealed class MonitoringDashboardStore(Database database, Migrations migra
     {
         await using var db = await database.OpenAsync(ct);
         await using var tx = await db.BeginTransactionAsync(ct);
-        var (role, groups) = await ReadLayoutAsync(tx, property, user, ct);
-        var keys = Values(groups).Select(value => value.SourceKey).ToHashSet(StringComparer.Ordinal);
+        var (role, groups) = await ReadLayoutAsync(tx, property, user, await TilesReadyAsync(ct), ct);
+        var keys = Values(groups).SelectMany(Keys).ToHashSet(StringComparer.Ordinal);
         DashboardSource[] sources = keys.Count == 0 || role is null ? [] :
             (await DashboardSources.ReadAsync(tx, property, tuya, IncludeSimulator, ct, await LogicalReadyAsync(ct), logger))
                 .Where(source => keys.Contains(source.Key)).ToArray();
@@ -45,17 +46,21 @@ public sealed class MonitoringDashboardStore(Database database, Migrations migra
         await using var tx = await db.BeginTransactionAsync(ct);
         await db.QuerySingleOrDefaultAsync<long>(Query("SELECT id FROM properties WHERE id=@property FOR UPDATE",
             ct, new { property }, tx));
-        var (role, previous) = await ReadLayoutAsync(tx, property, user, ct);
+        var tiles = await TilesReadyAsync(ct);
+        var (role, previous) = await ReadLayoutAsync(tx, property, user, tiles, ct);
         if (!CanEdit(role)) return DashboardSaveResult.Forbidden;
         if (!string.Equals(update.Revision, Revision(previous), StringComparison.Ordinal)) return DashboardSaveResult.Conflict;
+        if (!tiles && Values(update.Groups).Any(value => value.UsesTileSchema)) return DashboardSaveResult.TilesUnavailable;
 
-        var kept = Values(previous).ToDictionary(value => value.Id, value => value.SourceKey, StringComparer.Ordinal);
-        var bindings = Values(update.Groups).Where(value => kept.GetValueOrDefault(value.Id) != value.SourceKey).ToArray();
+        // Every source a tile newly uses (its own or an extra sensor) must be selectable; sources it already had may be archived.
+        var kept = Values(previous).ToDictionary(value => value.Id, value => Keys(value).ToHashSet(StringComparer.Ordinal), StringComparer.Ordinal);
+        var bindings = Values(update.Groups).SelectMany(value => Keys(value)
+            .Where(key => kept.GetValueOrDefault(value.Id)?.Contains(key) != true)).ToArray();
         if (bindings.Length > 0)
         {
             var available = (await DashboardSources.ReadAsync(tx, property, tuya, IncludeSimulator, ct, await LogicalReadyAsync(ct), logger))
                 .Where(Selectable).Select(source => source.Key).ToHashSet(StringComparer.Ordinal);
-            if (bindings.Any(value => !available.Contains(value.SourceKey))) return DashboardSaveResult.InvalidSource;
+            if (bindings.Any(key => !available.Contains(key))) return DashboardSaveResult.InvalidSource;
         }
 
         var groups = update.Groups.Select((group, position) => new
@@ -70,7 +75,9 @@ public sealed class MonitoringDashboardStore(Database database, Migrations migra
         var values = update.Groups.SelectMany(group => group.Widgets).SelectMany(widget =>
             widget.Values.Select((value, position) => new
             {
-                property, value.Id, WidgetId = widget.Id, value.SourceKey, value.Label, value.ColorMode, value.CustomColor, position
+                property, value.Id, WidgetId = widget.Id, value.SourceKey, value.Label, value.ColorMode, value.CustomColor, position,
+                Variant = value.TileVariant, Size = value.TileSize,
+                Parts = value.Parts is { Length: > 0 } parts ? JsonSerializer.Serialize(parts, PartJson) : null
             })).ToArray();
 
         await db.ExecuteAsync(Query("DELETE FROM dashboard_groups WHERE property_id=@property", ct, new { property }, tx));
@@ -82,7 +89,10 @@ public sealed class MonitoringDashboardStore(Database database, Migrations migra
             INSERT INTO dashboard_widgets(property_id,id,group_id,position,title,display_mode,navigation_source,width_columns,measurement_columns)
             VALUES(@property,@Id,@GroupId,@position,@Title,@Mode,@NavigationSource,@Width,@MeasurementColumns)
             """, ct, widgets, tx));
-        await db.ExecuteAsync(Query("""
+        await db.ExecuteAsync(Query(tiles ? """
+            INSERT INTO dashboard_values(property_id,id,widget_id,position,source_key,label,color_mode,custom_color,tile_variant,tile_size,tile_parts)
+            VALUES(@property,@Id,@WidgetId,@position,@SourceKey,@Label,@ColorMode,@CustomColor,@Variant,@Size,@Parts)
+            """ : """
             INSERT INTO dashboard_values(property_id,id,widget_id,position,source_key,label,color_mode,custom_color)
             VALUES(@property,@Id,@WidgetId,@position,@SourceKey,@Label,@ColorMode,@CustomColor)
             """, ct, values, tx));
@@ -99,7 +109,7 @@ public sealed class MonitoringDashboardStore(Database database, Migrations migra
         if (!await LogicalReadyAsync(ct)) return new(Revision([]), [], []);
         await using var db = await database.OpenAsync(ct);
         await using var tx = await db.BeginTransactionAsync(ct);
-        var (role, groups) = await ReadLayoutAsync(tx, property, user, ct);
+        var (role, groups) = await ReadLayoutAsync(tx, property, user, await TilesReadyAsync(ct), ct);
         if (!CanEdit(role)) return null;
         var (proposals, skipped) = await ProposeAsync(tx, property, groups, ct);
         await tx.CommitAsync(ct);
@@ -112,7 +122,7 @@ public sealed class MonitoringDashboardStore(Database database, Migrations migra
         await using var db = await database.OpenAsync(ct);
         await using var tx = await db.BeginTransactionAsync(ct);
         await db.QuerySingleOrDefaultAsync<long>(Query("SELECT id FROM properties WHERE id=@property FOR UPDATE", ct, new { property }, tx));
-        var (role, groups) = await ReadLayoutAsync(tx, property, user, ct);
+        var (role, groups) = await ReadLayoutAsync(tx, property, user, await TilesReadyAsync(ct), ct);
         if (!CanEdit(role)) return DashboardSaveResult.Forbidden;
         if (!string.Equals(update.Revision, Revision(groups), StringComparison.Ordinal)) return DashboardSaveResult.Conflict;
         var proposals = (await ProposeAsync(tx, property, groups, ct)).Proposals.ToDictionary(item => item.ValueId, StringComparer.Ordinal);
@@ -153,6 +163,23 @@ public sealed class MonitoringDashboardStore(Database database, Migrations migra
     }
 
     private Task<bool> LogicalReadyAsync(CancellationToken ct) => migrations.VerifyLogicalDevicesAsync(ct);
+    private Task<bool> TilesReadyAsync(CancellationToken ct) => migrations.VerifyDashboardTilesAsync(ct);
+    private static readonly JsonSerializerOptions PartJson = new(JsonSerializerDefaults.Web);
+
+    /// <summary>The tile's own source and its extra sensors.</summary>
+    private static IEnumerable<string> Keys(DashboardValue value) =>
+        value.Parts is { Length: > 0 } parts ? parts.Select(part => part.SourceKey).Prepend(value.SourceKey) : [value.SourceKey];
+
+    private DashboardTilePart[]? ReadParts(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try { return JsonSerializer.Deserialize<DashboardTilePart[]>(json, PartJson); }
+        catch (JsonException)
+        {
+            logger?.LogWarning(7220, "A dashboard tile has unreadable extra sensors; it is shown without them.");
+            return null;
+        }
+    }
 
     /// <summary>Archived logical sources keep rendering for saved widgets but are not offered for new bindings.</summary>
     private static bool Selectable(DashboardSource source) => source.Status != "archived";
@@ -160,9 +187,11 @@ public sealed class MonitoringDashboardStore(Database database, Migrations migra
     private const string Membership =
         "SELECT m.role_code FROM property_memberships m JOIN properties p ON p.id=m.property_id AND p.deleted_at_utc IS NULL WHERE m.property_id=@property AND m.user_id=@user";
 
-    private static async Task<(string? Role, DashboardGroup[] Groups)> ReadLayoutAsync(MySqlTransaction tx,
-        long property, string user, CancellationToken ct)
+    private async Task<(string? Role, DashboardGroup[] Groups)> ReadLayoutAsync(MySqlTransaction tx,
+        long property, string user, bool tiles, CancellationToken ct)
     {
+        // Before migration 026 every tile reads as a small single-value tile.
+        var tileColumns = tiles ? "tile_variant AS Variant,tile_size AS Size,tile_parts AS Parts" : "'value' AS Variant,'small' AS Size,CAST(NULL AS CHAR) AS Parts";
         using var rows = await tx.Connection!.QueryMultipleAsync(Query(Membership + """
             ;
             SELECT id AS Id,title AS Title,hidden AS Hidden,collapsed AS Collapsed
@@ -170,7 +199,9 @@ public sealed class MonitoringDashboardStore(Database database, Migrations migra
             SELECT id AS Id,group_id AS GroupId,title AS Title,display_mode AS Mode,navigation_source AS NavigationSource,
                    width_columns AS Width,measurement_columns AS MeasurementColumns
             FROM dashboard_widgets WHERE property_id=@property ORDER BY position;
-            SELECT id AS Id,widget_id AS WidgetId,source_key AS SourceKey,label AS Label,color_mode AS ColorMode,custom_color AS CustomColor
+            SELECT id AS Id,widget_id AS WidgetId,source_key AS SourceKey,label AS Label,color_mode AS ColorMode,custom_color AS CustomColor,
+            """ + tileColumns + """
+
             FROM dashboard_values WHERE property_id=@property ORDER BY position;
             """, ct, new { property, user }, tx));
         var role = await rows.ReadSingleOrDefaultAsync<string>();
@@ -180,7 +211,8 @@ public sealed class MonitoringDashboardStore(Database database, Migrations migra
         var values = (await rows.ReadAsync<ValueRow>()).ToLookup(value => value.WidgetId);
         return (role, groups.Select(group => new DashboardGroup(group.Id, group.Title, group.Hidden, group.Collapsed,
             widgets[group.Id].Select(widget => new DashboardWidget(widget.Id, widget.Title, widget.Mode, widget.NavigationSource,
-                values[widget.Id].Select(value => new DashboardValue(value.Id, value.SourceKey, value.Label, value.ColorMode, value.CustomColor)).ToArray(),
+                values[widget.Id].Select(value => new DashboardValue(value.Id, value.SourceKey, value.Label, value.ColorMode, value.CustomColor,
+                    value.Variant, value.Size, ReadParts(value.Parts))).ToArray(),
                 widget.Width, widget.MeasurementColumns)).ToArray())).ToArray());
     }
 
@@ -191,5 +223,6 @@ public sealed class MonitoringDashboardStore(Database database, Migrations migra
 
     private sealed record GroupRow(string Id, string Title, bool Hidden, bool Collapsed);
     private sealed record WidgetRow(string Id, string GroupId, string Title, string Mode, string? NavigationSource, int Width, int MeasurementColumns);
-    private sealed record ValueRow(string Id, string WidgetId, string SourceKey, string? Label, string ColorMode, string? CustomColor);
+    private sealed record ValueRow(string Id, string WidgetId, string SourceKey, string? Label, string ColorMode, string? CustomColor,
+        string Variant, string Size, string? Parts);
 }

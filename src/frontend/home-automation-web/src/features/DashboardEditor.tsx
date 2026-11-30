@@ -2,15 +2,32 @@ import { useMemo, useRef, useState, type FormEvent, type PointerEvent } from 're
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowDown, ArrowUp, GripVertical, Plus, Trash2 } from 'lucide-react'
 import { api, ApiError } from '../shared/api'
-import type { DashboardGroup, DashboardSnapshot, DashboardSource, DashboardValue, DashboardWidget, Property } from '../shared/types'
+import type {
+  DashboardGroup, DashboardSnapshot, DashboardSource, DashboardTilePart, DashboardTileSize, DashboardTileVariant, DashboardValue,
+  DashboardWidget, Property,
+} from '../shared/types'
 import { Button, Input } from '../shared/ui'
 import { metricLabels } from './Devices'
-import { MonitoringWidget, providerNames, useDashboardTime } from './DashboardWidgets'
+import { providerNames, useDashboardTime, WidgetPreview } from './DashboardWidgets'
+import { tileSize, tileSizes, tileVariant, tileVariants } from './dashboard/model'
 
 export const dashboardKey = (id: number) => ['property', id, 'dashboard'] as const
 const emptySources: DashboardSource[] = []
 const newId = () => crypto.randomUUID()
-const newValue = (): DashboardValue => ({ id: newId(), sourceKey: '', label: null, colorMode: 'automatic', customColor: null })
+const newValue = (): DashboardValue => ({ id: newId(), sourceKey: '', label: null, colorMode: 'automatic', customColor: null,
+  variant: 'value', size: 'small', parts: null })
+const emptyPart = (): DashboardTilePart => ({ sourceKey: '', label: null })
+/** Sensors a tile still needs: a sum takes 2–8 sensors, a value-with-target tile one target. */
+const incompleteTile = (value: DashboardValue) => tileVariant(value) === 'sum'
+  ? (value.parts?.length ?? 0) < 2 || value.parts!.some(part => !part.sourceKey)
+  : tileVariant(value) === 'valueTarget' ? !value.parts?.[0]?.sourceKey : false
+
+/** Switching the variant keeps the tile's own source and resets only what the new variant cannot use. */
+function withVariant(value: DashboardValue, variant: DashboardTileVariant): DashboardValue {
+  const parts = variant === 'sum' ? [{ sourceKey: value.sourceKey, label: null }, emptyPart()]
+    : variant === 'valueTarget' ? [emptyPart()] : null
+  return { ...value, variant, parts }
+}
 const newWidget = (): DashboardWidget => ({ id: newId(), title: '', mode: 'compact', navigationSource: null,
   width: 1, measurementColumns: 2, values: [newValue()] })
 const newGroup = (): DashboardGroup => ({ id: newId(), title: '', hidden: false, collapsed: true, widgets: [] })
@@ -23,7 +40,6 @@ function move<T>(items: T[], index: number, direction: number) {
   return result
 }
 
-const columns = [1, 2, 3, 4]
 const colorPresets = {
   '#007f36': 'Green', '#006aca': 'Blue', '#985006': 'Orange',
   '#b91c1c': 'Red', '#6d28d9': 'Purple', '#666666': 'Gray',
@@ -56,6 +72,8 @@ export function DashboardEditor({ property, snapshot, done }: { property: Proper
       setValidation('Enter a title for every group and widget.')
     } else if (widgets.some(widget => !widget.values.length || widget.values.some(value => !value.sourceKey))) {
       setValidation('Choose at least one measurement for every widget and complete each source selection.')
+    } else if (widgets.some(widget => widget.values.some(incompleteTile))) {
+      setValidation('Choose 2 to 8 sensors for every sum tile and a target for every value-with-target tile.')
     } else if (widgets.reduce((count, widget) => count + widget.values.length, 0) > 512) {
       setValidation('A dashboard can contain up to 512 measurements.')
     } else saving.mutate()
@@ -138,16 +156,6 @@ function WidgetEditor({ widget, index, count, sources, previewSources, property,
     <div className="monitor-edit-line">
       <label>Widget title<Input required maxLength={96} value={widget.title}
         onChange={event => update({ ...widget, title: event.target.value })} /></label>
-      <label>Display<select value={widget.mode} onChange={event => update({ ...widget, mode: event.target.value === 'detailed' ? 'detailed' : 'compact' })}>
-        <option value="compact">Compact</option><option value="detailed">Detailed</option>
-      </select></label>
-      <label>Widget width<select value={widget.width ?? 1} onChange={event => update({ ...widget, width: Number(event.target.value) })}>
-        {columns.map(count => <option key={count} value={count}>{count === 4 ? '4 columns / full width' : count}</option>)}
-      </select></label>
-      <label>Measurement columns<select value={widget.measurementColumns ?? 2}
-        onChange={event => update({ ...widget, measurementColumns: Number(event.target.value) })}>
-        {columns.map(count => <option key={count} value={count}>{count}</option>)}
-      </select></label>
       <Reorder label={widget.title || 'widget'} index={index} count={count} shift={shift} discard={discard} />
     </div>
     <div className="monitor-edit-values" ref={list} onPointerMove={event => {
@@ -175,11 +183,11 @@ function WidgetEditor({ widget, index, count, sources, previewSources, property,
     </div>
     <div className="monitor-edit-line">
       <Button variant="outline" type="button" disabled={widget.values.length >= 16}
-        onClick={() => updateValues([...widget.values, newValue()])}><Plus size={16} />Add measurement</Button>
+        onClick={() => updateValues([...widget.values, newValue()])}><Plus size={16} />Add tile</Button>
     </div>
     <details className="monitor-preview">
       <summary>Preview widget</summary>
-      <MonitoringWidget widget={widget} sources={previewSources} property={property} now={now} preview />
+      <WidgetPreview widget={widget} sources={previewSources} property={property} now={now} />
     </details>
   </fieldset>
 }
@@ -189,40 +197,25 @@ function ValueEditor({ value, position, count, sources, update, shift, discard, 
   update: (value: DashboardValue) => void; shift: (by: number) => void; discard: () => void
   startDrag: (event: PointerEvent<HTMLButtonElement>) => void
 }) {
-  const selected = sources.find(source => source.key === value.sourceKey)
-  const [provider, setProvider] = useState(selected?.provider ?? '')
-  const [device, setDevice] = useState(selected?.deviceId ?? '')
-  const providers = [...new Set(sources.map(source => source.provider))]
-  const devices = new Map(sources.filter(source => source.provider === provider).map(source => [source.deviceId, source.deviceName]))
-  const measurements = sources.filter(source => source.provider === provider && source.deviceId === device)
+  const variant = tileVariant(value)
+  const parts = value.parts ?? []
+  const setParts = (next: DashboardTilePart[]) =>
+    update({ ...value, parts: next, sourceKey: variant === 'sum' ? next[0]?.sourceKey ?? '' : value.sourceKey })
   return <fieldset className="monitor-edit-value">
-    <legend>Measurement {position + 1}</legend>
+    <legend>Tile {position + 1}</legend>
     <div className="monitor-edit-line">
-      <label>Provider<select value={provider} onChange={event => {
-        const selectedProvider = providers.find(item => item === event.target.value) ?? ''
-        setProvider(selectedProvider)
-        setDevice('')
-        update({ ...value, sourceKey: '' })
-      }}>
-        <option value="">Choose a provider</option>
-        {providers.map(item => <option key={item} value={item}>{providerNames[item]}</option>)}
+      <label>Tile type<select value={variant}
+        onChange={event => update(withVariant(value, event.target.value as DashboardTileVariant))}>
+        {tileVariants.map(([item, text]) => <option key={item} value={item}>{text}</option>)}
       </select></label>
-      <label>Device<select value={device} disabled={!provider} onChange={event => {
-        setDevice(event.target.value)
-        update({ ...value, sourceKey: '' })
-      }}>
-        <option value="">Choose a device</option>
-        {[...devices].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+      <label>Tile size<select value={tileSize(value)}
+        onChange={event => update({ ...value, size: event.target.value as DashboardTileSize })}>
+        {tileSizes.map(([item, text]) => <option key={item} value={item}>{text}</option>)}
       </select></label>
-      <label>Measurement<select value={value.sourceKey} disabled={!device}
-        onChange={event => update({ ...value, sourceKey: event.target.value })}>
-        <option value="">Choose a measurement</option>
-        {!selected && value.sourceKey && <option value={value.sourceKey}>Unavailable source</option>}
-        {measurements.map(source => <option key={source.key} value={source.key}>
-          {metricLabels[source.metric]}{source.channel ? ` · ${source.channel}` : ''}{source.unit ? ` (${source.unit})` : ''}
-          {source.status ? ' — not reported by the current device' : ''}
-        </option>)}
-      </select></label>
+    </div>
+    <div className="monitor-edit-line">
+      {variant !== 'sum' && <SourcePicker sources={sources} value={value.sourceKey}
+        onChange={sourceKey => update({ ...value, sourceKey })} />}
       <label>Custom label<Input maxLength={96} value={value.label ?? ''}
         onChange={event => update({ ...value, label: event.target.value || null })} /></label>
       <label>Value color<select value={value.colorMode === 'fixed' ? value.customColor ?? '' : ''} onChange={event => {
@@ -238,7 +231,62 @@ function ValueEditor({ value, position, count, sources, update, shift, discard, 
         aria-label={`Drag measurement ${position + 1}`} disabled={count < 2} onPointerDown={startDrag}><GripVertical size={16} /></Button>
       <Reorder label={`measurement ${position + 1}`} index={position} count={count} shift={shift} discard={discard} />
     </div>
+    {variant === 'sum' && <fieldset className="monitor-edit-parts">
+      <legend>Sensors to add up</legend>
+      {parts.map((part, index) => <div key={index} className="monitor-edit-line">
+        <SourcePicker sources={sources} value={part.sourceKey} prefix={`Sensor ${index + 1}`}
+          onChange={sourceKey => setParts(change(parts, index, { ...part, sourceKey }))} />
+        <label>{`Sensor ${index + 1} short label`}<Input maxLength={24} value={part.label ?? ''} placeholder="M"
+          onChange={event => setParts(change(parts, index, { ...part, label: event.target.value || null }))} /></label>
+        <Button variant="ghost" type="button" aria-label={`Remove sensor ${index + 1}`} title="Remove" disabled={parts.length <= 2}
+          onClick={() => setParts(remove(parts, index))}><Trash2 size={16} /></Button>
+      </div>)}
+      <Button variant="outline" type="button" disabled={parts.length >= 8}
+        onClick={() => setParts([...parts, emptyPart()])}><Plus size={16} />Add sensor</Button>
+    </fieldset>}
+    {variant === 'valueTarget' && <div className="monitor-edit-line">
+      <SourcePicker sources={sources} value={parts[0]?.sourceKey ?? ''} prefix="Target"
+        onChange={sourceKey => update({ ...value, parts: [{ sourceKey, label: null }] })} />
+    </div>}
   </fieldset>
+}
+
+/** Provider → device → measurement. Without a prefix the labels are Provider, Device and Measurement. */
+function SourcePicker({ sources, value, onChange, prefix }: {
+  sources: DashboardSource[]; value: string; onChange: (sourceKey: string) => void; prefix?: string
+}) {
+  const selected = sources.find(source => source.key === value)
+  const [provider, setProvider] = useState(selected?.provider ?? '')
+  const [device, setDevice] = useState(selected?.deviceId ?? '')
+  const providers = [...new Set(sources.map(source => source.provider))]
+  const devices = new Map(sources.filter(source => source.provider === provider).map(source => [source.deviceId, source.deviceName]))
+  const measurements = sources.filter(source => source.provider === provider && source.deviceId === device)
+  const named = (text: string) => prefix ? `${prefix} ${text.toLowerCase()}` : text
+  return <>
+    <label>{named('Provider')}<select value={provider} onChange={event => {
+      setProvider(providers.find(item => item === event.target.value) ?? '')
+      setDevice('')
+      onChange('')
+    }}>
+      <option value="">Choose a provider</option>
+      {providers.map(item => <option key={item} value={item}>{providerNames[item]}</option>)}
+    </select></label>
+    <label>{named('Device')}<select value={device} disabled={!provider} onChange={event => {
+      setDevice(event.target.value)
+      onChange('')
+    }}>
+      <option value="">Choose a device</option>
+      {[...devices].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+    </select></label>
+    <label>{named('Measurement')}<select value={value} disabled={!device} onChange={event => onChange(event.target.value)}>
+      <option value="">Choose a measurement</option>
+      {!selected && value && <option value={value}>Unavailable source</option>}
+      {measurements.map(source => <option key={source.key} value={source.key}>
+        {metricLabels[source.metric]}{source.channel ? ` · ${source.channel}` : ''}{source.unit ? ` (${source.unit})` : ''}
+        {source.status ? ' — not reported by the current device' : ''}
+      </option>)}
+    </select></label>
+  </>
 }
 
 function Reorder({ label, index, count, shift, discard }: {

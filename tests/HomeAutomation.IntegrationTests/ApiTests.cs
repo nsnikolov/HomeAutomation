@@ -95,6 +95,23 @@ public sealed class ApiTests : IClassFixture<ApiTests.Host>
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
         var problem = await invalid.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Contains("navigation destination", problem.GetProperty("detail").GetString(), StringComparison.Ordinal);
+
+        foreach (var (tile, message) in new (DashboardValue, string)[]
+        {
+            (value with { Variant = "gauge" }, "value, sum, value with target or status"),
+            (value with { Size = "huge" }, "small, wide or large"),
+            (value with { Variant = "sum", Parts = [new("ewelink:fixture:SwitchOn", "M")] }, "2 to 8 sensors"),
+            (value with { Variant = "sum", Parts = [new("a:b:C", "M"), new("a:b:C", "S")] }, "added once"),
+            (value with { Variant = "valueTarget", Parts = [] }, "exactly one target"),
+            (value with { Parts = [new("a:b:C", null)] }, "Only sum and value-with-target"),
+            (value with { Variant = "sum", Parts = [new("a:b:C", "a label that is far too long"), new("a:b:D", "S")] }, "1 to 24 characters"),
+        })
+        {
+            var tiled = widget with { NavigationSource = null, Values = [tile] };
+            var response = await editor.PutAsJsonAsync(path, dashboard with { Groups = [group with { Widgets = [tiled] }] });
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Contains(message, (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("detail").GetString(), StringComparison.Ordinal);
+        }
     }
 
     [DashboardSaveMySqlFact]

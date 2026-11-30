@@ -104,7 +104,20 @@ public sealed class Migrations(Database database, ILogger<Migrations>? logger = 
     private const string AlertsMigration = ".021_alerts_and_notifications.sql";
     private const string HeatPumpEnergyMigration = ".024_heatpump_energy.sql";
     private const string DeviceEnergyMigration = ".025_device_energy_days.sql";
+    private const string DashboardTilesMigration = ".026_dashboard_tiles.sql";
     private bool deviceEnergyReady;
+    private volatile bool dashboardTilesReady;
+
+    /// <summary>
+    /// Dashboard tile variants, sizes and extra sensors need migration 026. Without it saved layouts still read and save as small
+    /// single-value tiles; other readiness checks ignore it.
+    /// </summary>
+    public async Task<bool> VerifyDashboardTilesAsync(CancellationToken ct)
+    {
+        if (dashboardTilesReady) return true;
+        dashboardTilesReady = await RecordedAsync([DashboardTilesMigration], ct);
+        return dashboardTilesReady;
+    }
 
     /// <summary>Stored daily device energy is optional until migration 025 is applied. Other readiness checks ignore it.</summary>
     public async Task<bool> VerifyDeviceEnergyAsync(CancellationToken ct)
@@ -199,6 +212,7 @@ public sealed class Migrations(Database database, ILogger<Migrations>? logger = 
                 !name.EndsWith(AlertsMigration, StringComparison.Ordinal) &&
                 !name.EndsWith(HeatPumpEnergyMigration, StringComparison.Ordinal) &&
                 !name.EndsWith(DeviceEnergyMigration, StringComparison.Ordinal) &&
+                !name.EndsWith(DashboardTilesMigration, StringComparison.Ordinal) &&
                 !ConfigurationMigrations.Contains(name, StringComparer.Ordinal) &&
                 (includeTuya || !name.EndsWith(".005_tuya_cloud.sql", StringComparison.Ordinal)) &&
                 (includeDashboard || !name.EndsWith(".011_monitoring_dashboard.sql", StringComparison.Ordinal)) &&

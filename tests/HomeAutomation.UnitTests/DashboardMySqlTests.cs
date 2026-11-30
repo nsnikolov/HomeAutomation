@@ -102,6 +102,51 @@ public sealed class DashboardMySqlTests
         Assert.Equal(0, Assert.Single(saved.Sources, item => item.Key == inverterSource.Key).Reading!.Number);
         Assert.Empty((await dashboard.ReadAsync(second, otherEditor, default)).Groups);
 
+        // Tiles (migration 026): variants, sizes and extra sensors round-trip, every new sensor must be selectable, and the saved
+        // single-value tiles read as small value tiles.
+        Assert.True(await migrations.VerifyDashboardTilesAsync(default));
+        Assert.All(saved.Groups[0].Widgets[0].Values, value => Assert.Equal(("value", "small", (DashboardTilePart[]?)null),
+            (value.Variant, value.Size, value.Parts)));
+        var sum = new DashboardValue(Id(), power.Key, "Load", Variant: "sum", Size: "wide",
+            Parts: [new(power.Key, "M"), new(inverterSource.Key, "S")]);
+        var withTarget = new DashboardValue(Id(), temperature.Key, null, Variant: "valueTarget", Size: "large", Parts: [new(setpoint.Key, null)]);
+        var status = new DashboardValue(Id(), relay.Key, "Relay", Variant: "status");
+        var tilesWidget = new DashboardWidget(Id(), "Tiles", "compact", null, [sum, withTarget, status]);
+        Assert.Equal(DashboardSaveResult.InvalidSource, await dashboard.ReplaceAsync(first, editor, new(saved.Revision,
+            [electricalGroup, climate with { Widgets = [tilesWidget with { Values = [sum with { Parts = [new(power.Key, "M"), new(foreignSource.Key, "S")] }] }] }]),
+            default));
+        Assert.Equal(DashboardSaveResult.Saved, await dashboard.ReplaceAsync(first, editor,
+            new(saved.Revision, [electricalGroup, climate with { Widgets = [tilesWidget] }]), default));
+        var tiled = await dashboard.ReadAsync(first, viewer, default);
+        var tiles = tiled.Groups[1].Widgets[0].Values;
+        Assert.Equal(["sum", "valueTarget", "status"], tiles.Select(value => value.Variant));
+        Assert.Equal(["wide", "large", "small"], tiles.Select(value => value.Size));
+        Assert.Equal(sum.Parts!, tiles[0].Parts!);
+        Assert.Equal(withTarget.Parts!, tiles[1].Parts!);
+        Assert.Null(tiles[2].Parts);
+        Assert.Contains(tiled.Sources, source => source.Key == setpoint.Key);
+        Assert.Equal(mixed.Values, tiled.Groups[0].Widgets[0].Values);
+
+        // Without the 026 ledger record the store reads small value tiles and refuses only tile settings.
+        var ledger = await db.QuerySingleAsync<(string Name, string Checksum)>(
+            "SELECT name AS Name, checksum AS Checksum FROM schema_migrations WHERE name LIKE '%.026_dashboard_tiles.sql'");
+        await db.ExecuteAsync("DELETE FROM schema_migrations WHERE name=@Name", new { ledger.Name });
+        try
+        {
+            var pending = new MonitoringDashboardStore(database, new Migrations(database), tuya);
+            var plain = await pending.ReadAsync(first, editor, default);
+            Assert.All(plain.Groups[1].Widgets[0].Values, value => Assert.Equal(("value", "small", (DashboardTilePart[]?)null),
+                (value.Variant, value.Size, value.Parts)));
+            Assert.Equal(DashboardSaveResult.TilesUnavailable, await pending.ReplaceAsync(first, editor,
+                new(plain.Revision, [climate with { Widgets = [tilesWidget] }]), default));
+            Assert.Equal(DashboardSaveResult.Saved, await pending.ReplaceAsync(first, editor, new(plain.Revision, plain.Groups), default));
+        }
+        finally
+        {
+            await db.ExecuteAsync("INSERT INTO schema_migrations(name,checksum) VALUES(@Name,@Checksum)", new { ledger.Name, ledger.Checksum });
+        }
+        saved = await dashboard.ReadAsync(first, editor, default);
+
         await db.ExecuteAsync("DELETE FROM ewelink_devices WHERE property_id=@first AND public_id=@electrical", new { first, electrical });
         var missing = await dashboard.ReadAsync(first, editor, default);
         Assert.Equal(3, missing.Groups[0].Widgets[0].Values.Length);

@@ -9,7 +9,6 @@ import { displayNumber } from '../shared/utils'
 import { DashboardGroups } from './DashboardWidgets'
 import { DeviceBadge, Devices, formatReading } from './Devices'
 import { GrowattSummary, InstallationReading } from './GrowattPanel'
-import { defaultWidgetView } from './dashboardWidgetViews'
 
 const at = '2026-11-27T21:00:00Z'
 const reading = (metric: Reading['metric'], unit: string | null, number: number | null, quality: Reading['quality'] = 'fresh'): Reading =>
@@ -95,8 +94,7 @@ describe('Growatt availability and PV display', () => {
       values: [{ id: 'p', sourceKey: pv.key, label: 'PV now' }, { id: 'l', sourceKey: load.key, label: 'Load now' }],
     }] }]
     render(<MemoryRouter><DashboardGroups groups={groups} sources={new Map([pv, load].map(item => [item.key, item]))}
-      property={{ id: 1, name: 'House', timeZone: 'UTC' }} now={Date.parse(at)} views={new Map([['w', defaultWidgetView]])}
-      onViewChange={() => undefined} /></MemoryRouter>)
+      property={{ id: 1, name: 'House', timeZone: 'UTC' }} now={Date.parse(at)} /></MemoryRouter>)
     expect(screen.getByRole('link', { name: /PV now: 0 W/ })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /Load now: 4 W/ })).toBeInTheDocument()
   })

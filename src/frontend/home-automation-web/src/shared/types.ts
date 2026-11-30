@@ -197,8 +197,14 @@ export type DaikinState = {
   status: string; lastSuccess: string | null; manage: boolean; writes: boolean
   devices: DaikinDevice[]; unassigned: DaikinDevice[]
 }
+export type DashboardTileVariant = 'value' | 'sum' | 'valueTarget' | 'status'
+export type DashboardTileSize = 'small' | 'wide' | 'large'
+/** An extra sensor of a sum (all summands) or value-with-target tile (the target), with an optional short label such as “M”. */
+export type DashboardTilePart = { sourceKey: string; label: string | null }
+/** One dashboard tile. Older layouts without variant, size or parts read as small single-value tiles. */
 export type DashboardValue = {
   id: string; sourceKey: string; label: string | null; colorMode?: 'automatic' | 'fixed'; customColor?: string | null
+  variant?: DashboardTileVariant | null; size?: DashboardTileSize | null; parts?: DashboardTilePart[] | null
 }
 export type DashboardWidget = {
   id: string; title: string; mode: 'compact' | 'detailed'; navigationSource: string | null; values: DashboardValue[]

@@ -115,25 +115,25 @@ describe('dashboard tiles', () => {
     const one = new Map([['t', { ...source('t', 'temperature', '°C', reading({ number: 21 })), reading: {
       number: 21, flag: null, code: null, observedAt, provenance: 'provider' as const } }]])
     const tile = (mode: 'compact' | 'detailed') => render(<MemoryRouter><DashboardGroups sources={one} now={at + 60000}
-      property={{ id: 3, name: 'P', timeZone: 'Europe/Sofia' }} views={new Map([['w', { mode, expanded: true }]])}
-      onViewChange={() => {}} groups={[{ id: 'g', title: 'Къща', hidden: false, collapsed: false, widgets: [{ id: 'w', title: 'Стая', mode, navigationSource: null,
+      property={{ id: 3, name: 'P', timeZone: 'Europe/Sofia' }} mode={mode} groups={[{ id: 'g', title: 'Къща', hidden: false, collapsed: false, widgets: [{ id: 'w', title: 'Стая', mode, navigationSource: null,
         values: [{ id: 't', sourceKey: 't', label: 'Температура' }] }] }]} /></MemoryRouter>)
     const { container, unmount } = tile('compact')
-    const title = container.querySelector('.monitor-measure strong')!.getAttribute('title')!
+    const title = container.querySelector('.dash-tile-value')!.getAttribute('title')!
     expect(title).toContain(local)
     expect(title).not.toMatch(/UTC|GMT|20:55|T20|Z\b|\(/)
     unmount()
-    const detailed = tile('detailed').container.querySelector('.monitor-measure-detail time')!
-    expect(detailed).toHaveTextContent(local)
+    const detailed = tile('detailed').container.querySelector('.dash-tile-detail time')!
+    expect(detailed).toHaveAttribute('title', local)
+    expect(detailed).toHaveTextContent(/^(\d\d\.\d\d\.\d{4}, )?22:55$/)
     expect(detailed).toHaveAttribute('dateTime', observedAt)
   })
 
   it.each(['compact', 'detailed'] as const)('shows a decorative badge before each label in %s view', mode => {
     const { container } = render(<MemoryRouter><DashboardGroups groups={groups(mode)} sources={sources}
-      property={{ id: 3, name: 'P', timeZone: 'Europe/Sofia' }} now={now} views={new Map()} onViewChange={() => {}} /></MemoryRouter>)
-    const tiles = Array.from(container.querySelectorAll('.monitor-measure'))
+      property={{ id: 3, name: 'P', timeZone: 'Europe/Sofia' }} now={now} mode={mode} /></MemoryRouter>)
+    const tiles = Array.from(container.querySelectorAll('.dash-tile'))
     expect(tiles).toHaveLength(4)
-    for (const tile of tiles) expect(tile.firstElementChild).toHaveClass('monitor-tile-icon')
+    for (const tile of tiles) expect(tile.querySelector('.dash-tile-head')!.firstElementChild).toHaveClass('monitor-tile-icon')
     expect(tiles.map(tile => tile.querySelector('.monitor-tile-icon')!.getAttribute('data-icon')))
       .toEqual(['battery', 'heater', 'battery', 'solar'])
     expect(tiles[0].querySelector('[data-battery-fill]')).toHaveAttribute('width', '3.9')
@@ -141,6 +141,6 @@ describe('dashboard tiles', () => {
     // An invalid reading shows "—", so the icon must not suggest a charge level.
     expect(tiles[2].querySelector('[data-battery-fill]')).toBeNull()
     expect(within(tiles[3] as HTMLElement).getByText('Етикет pv')).toBeInTheDocument()
-    expect(container.querySelector('[aria-hidden="true"] .monitor-measure-label')).toBeNull()
+    expect(container.querySelector('[aria-hidden="true"] .dash-tile-label')).toBeNull()
   })
 })

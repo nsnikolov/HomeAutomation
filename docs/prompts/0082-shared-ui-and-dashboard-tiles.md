@@ -68,3 +68,9 @@ Date: 2026-11-30
 - Ако част 2 не минава, част 1 все пак остава с commit. Опиши какво не е минало.
 - Запиши резултата в prompt-results/ по правилото от CLAUDE.md.
 - Накрая: кратко резюме по части, изнесените общи компоненти, дали има миграция и дали е приложена, променените файлове и hash-овете на двата commit-а.
+
+## Execution summary
+
+- Part 1 (`67388e3`): one date format in `shared/dates.ts` (property zone, no UTC/GMT), `DateInput` (дд.мм.гггг), shared `PageHeader`/`SyncLine`, `StatusDot`/`FreshnessChip`, `ViewToggle`, `Toast`; every page uses the header; eWeLink/Daikin name and contrast fixes.
+- Part 2 (the following commit): `DashboardTile` with value, sum, valueTarget and status variants in small, wide and large sizes, one stable dashboard grid, the shared toggle, editor tile settings, and optional migration 026 (applied to the dev database on 2026-11-30).
+- See [result](../../prompt-results/0082-shared-ui-and-dashboard-tiles-result.md).
