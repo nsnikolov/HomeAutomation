@@ -227,7 +227,9 @@ public sealed class AlertRuleStore(Database database, TimeProvider clock, IAlert
         if (description?.Length > AlertLimits.MaxDescriptionLength) errors.Add("The description can have at most 500 characters.");
         if (!Enum.IsDefined(input.Severity)) errors.Add("Choose Info, Warning or Critical.");
         var correlation = string.IsNullOrWhiteSpace(input.CorrelationKey) ? null : input.CorrelationKey.Trim().ToLowerInvariant();
-        if (correlation is not null && !IncidentPlanner.ValidCorrelationKey(correlation))
+        // automation.* is reserved for incidents of failed automatic commands, which the alert evaluator never reconciles.
+        if (correlation is not null && (!IncidentPlanner.ValidCorrelationKey(correlation) ||
+                correlation.StartsWith(AutomationIncidents.FamilyPrefix, StringComparison.Ordinal)))
             errors.Add("Use a correlation group such as grid.outage: lower-case letters, digits, dots, dashes and colons.");
         var title = string.IsNullOrWhiteSpace(input.IncidentTitle) ? null : input.IncidentTitle.Trim();
         if (title?.Length > AlertLimits.MaxNameLength) errors.Add("The incident title can have at most 120 characters.");

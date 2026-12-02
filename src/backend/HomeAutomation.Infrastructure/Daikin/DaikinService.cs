@@ -249,7 +249,9 @@ public sealed class DaikinService
         }
     }
 
-    public async Task<DaikinOutcome> CommandAsync(string user, long property, string id, DaikinCommand command, CancellationToken ct)
+    /// <param name="automationRule">Set by automatic control (stage 1 keeps it off by default); the audit row names the rule.</param>
+    public async Task<DaikinOutcome> CommandAsync(string user, long property, string id, DaikinCommand command, CancellationToken ct,
+        long? automationRule = null)
     {
         if (!options.EnableWrites) throw new DaikinFailure("readOnly");
         if (!await permissions.CanReadAsync(user, property, ct)) throw new DaikinFailure("notFound");
@@ -291,7 +293,7 @@ public sealed class DaikinService
             var modeContext = ModeScoped(command.Operation) ? device.Mode : null;
             var sent = device;
             var results = await DispatchAsync(steps,
-                async step => audit = await store.StartCommandAsync(user, id, property, step.Command, modeContext, ct),
+                async step => audit = await store.StartCommandAsync(user, id, property, step.Command, modeContext, ct, automationRule),
                 async change =>
                 {
                     manual.Writes++;

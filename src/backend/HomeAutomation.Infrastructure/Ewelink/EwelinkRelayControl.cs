@@ -68,6 +68,51 @@ public sealed partial class EwelinkService
     }
 
     /// <summary>
+    /// The account's relay devices in a property with whether writes are enabled now (global flag, per-device enablement and a usable
+    /// account). Reads stored snapshots only; never calls eWeLink.
+    /// </summary>
+    internal async Task<IReadOnlyList<(EwelinkRow Row, bool WritesEnabled)>> AutomationRowsAsync(long property, CancellationToken ct)
+    {
+        if (!options.IsConfigured || !await SchemaReadyAsync(ct)) return [];
+        var account = await store.AccountAsync(ct);
+        if (account?.Owner is not { } owner) return [];
+        var usable = options.EnableWrites && account.Envelope is not null && account.Status is "connected" or "partial";
+        return (await store.DevicesAsync(owner, ct)).Where(row => row.PropertyId == property && row.Device.SupportsRelayWrites)
+            .Select(row => (row, usable && RelayWritesEnabled(row))).ToArray();
+    }
+
+    /// <summary>
+    /// Automatic ON/OFF from an automation rule. The same pipeline as <see cref="CommandRelayAsync"/>: global and per-device write
+    /// enablement, account state, freshness and reachability, readback and the command audit, which names the rule. The manual
+    /// confirmation dialog is not asked for: the device's allowAutomation setting, checked by the automation engine, replaces it.
+    /// </summary>
+    internal async Task<EwelinkRelayOutcome> CommandRelayForAutomationAsync(long property, string id, bool on, long rule, CancellationToken ct)
+    {
+        if (!options.EnableWrites) throw new EwelinkFailure("forbidden");
+        if (!await gate.WaitAsync(0, ct)) throw new EwelinkFailure("commandPending");
+        try
+        {
+            var account = await store.AccountAsync(ct);
+            if (account?.Owner is not { } actor || !await permissions.CanReadAsync(actor, property, ct)) throw new EwelinkFailure("forbidden");
+            if (account.Envelope is null || account.Status == "reauthorizationRequired") throw new EwelinkFailure("relayUnavailable");
+            var now = clock.GetUtcNow();
+            if (account.Status is not ("connected" or "partial"))
+                throw new EwelinkFailure(account.Status is "rateLimited" or "quotaExceeded" or "accessOrQuotaLimited"
+                    ? account.Status : "relayUnavailable", Utc(account.NextSync));
+            var row = (await store.DevicesAsync(actor, ct)).SingleOrDefault(item => item.Id == id && item.PropertyId == property)
+                ?? throw new EwelinkFailure("notFound");
+            if (!RelayWritesEnabled(row)) throw new EwelinkFailure("forbidden");
+            var device = row.Device;
+            CheckRelayCommand(device, on, required: false, confirmed: false, now, TimeSpan.FromMinutes(options.PollMinutes * 2 + 5));
+            var tokens = vault.Open(actor, options.AppId!, account.Envelope);
+            if (tokens.AccessExpires <= now.AddSeconds(30)) throw new EwelinkFailure("relayUnavailable");
+            var audit = await relayAudit.BeginAsync(actor, id, property, on, now, ct, row.ConfirmationRequired, confirmed: false, automationRule: rule);
+            return await DispatchRelayAsync(actor, property, row, device, tokens, on, audit);
+        }
+        finally { gate.Release(); }
+    }
+
+    /// <summary>
     /// Rejects a relay command before dispatch. <paramref name="required"/> is the device setting; a request for such a device must
     /// carry an explicit <paramref name="confirmed"/>, otherwise it fails with <c>relayConfirmationRequired</c>.
     /// </summary>

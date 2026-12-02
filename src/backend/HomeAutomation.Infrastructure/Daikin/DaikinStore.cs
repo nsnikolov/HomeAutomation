@@ -125,17 +125,20 @@ internal sealed class DaikinStore(Database database, TimeProvider clock, DaikinO
             """, ct, new { owner, device, property, room })) == 1;
     }
 
+    /// <param name="automationRule">The automation rule that sent the command (migration 027); null for a manual command.</param>
     public async Task<string> StartCommandAsync(string owner, string device, long property, DaikinCommand command,
-        string? modeContext, CancellationToken ct)
+        string? modeContext, CancellationToken ct, long? automationRule = null)
     {
         await using var db = await database.OpenAsync(ct);
         var id = Guid.NewGuid().ToString("N");
-        await db.ExecuteAsync(Query("""
-            INSERT INTO daikin_commands(id,device_key,property_id,actor_id,operation,desired,status,requested_utc,updated_utc)
-            VALUES (@id,@device,@property,@owner,@operation,@desired,@status,@now,@now)
+        // The column exists only after migration 027; manual commands never name it, so they keep working without it.
+        var (column, value) = automationRule is null ? ("", "") : (",automation_rule_id", ",@automationRule");
+        await db.ExecuteAsync(Query($"""
+            INSERT INTO daikin_commands(id,device_key,property_id,actor_id,operation,desired,status,requested_utc,updated_utc{column})
+            VALUES (@id,@device,@property,@owner,@operation,@desired,@status,@now,@now{value})
             """, ct, new { id, device, property, owner,
                 operation = modeContext is null ? command.Operation : $"{command.Operation}:{modeContext}", desired = command.Value,
-                status = DaikinCommandStatus.Dispatched, now = clock.GetUtcNow().UtcDateTime }));
+                status = DaikinCommandStatus.Dispatched, now = clock.GetUtcNow().UtcDateTime, automationRule }));
         return id;
     }
 

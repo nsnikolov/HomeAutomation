@@ -838,8 +838,9 @@ public sealed class ApiTests : IClassFixture<ApiTests.Host>
         public Task<EwelinkRelayOutcome?> LatestAsync(string device, long property, CancellationToken ct) =>
             Task.FromResult(result);
         public Task<string> BeginAsync(string actor, string device, long property, bool on, DateTimeOffset now, CancellationToken ct,
-            bool? confirmationRequired = null, bool? confirmed = null)
+            bool? confirmationRequired = null, bool? confirmed = null, long? automationRule = null)
         {
+            Assert.Null(automationRule);
             Assert.Equal("viewer", actor);
             Assert.Equal(1, property);
             Assert.True(on);

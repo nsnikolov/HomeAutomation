@@ -5,14 +5,18 @@ using Microsoft.AspNetCore.SignalR;
 
 namespace HomeAutomation.Api;
 
-/// <summary>Collects properties whose telemetry changed. Memory is bounded by the number of properties.</summary>
-public sealed class AlertTrigger : IAlertTrigger
+/// <summary>
+/// Collects properties whose telemetry changed. Memory is bounded by the number of properties. Every change also wakes the automation
+/// engine, whose condition triggers read the same telemetry.
+/// </summary>
+public sealed class AlertTrigger(AutomationTriggerQueue? automations = null) : IAlertTrigger
 {
     private readonly ConcurrentDictionary<long, byte> changed = new();
     private readonly SemaphoreSlim signal = new(0, 1);
 
     public void PropertyChanged(long propertyId)
     {
+        automations?.PropertyChanged(propertyId);
         changed.TryAdd(propertyId, 0);
         try { signal.Release(); }
         catch (SemaphoreFullException) { }
@@ -34,7 +38,7 @@ public sealed class AlertTrigger : IAlertTrigger
 /// changed, and in a full sweep for durations, freshness expiry, reminders and delivery retries. Failures are logged by type only.
 /// </summary>
 internal sealed class AlertWorker(AlertTrigger trigger, AlertEvaluator evaluator, NotificationDispatcher dispatcher, Migrations migrations,
-    AlertOptions options, TimeProvider clock, ILogger<AlertWorker> logger) : BackgroundService
+    AlertOptions options, TimeProvider clock, ILogger<AlertWorker> logger, AutomationTriggerQueue? automations = null) : BackgroundService
 {
     private static readonly TimeSpan Coalesce = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan SchemaRetry = TimeSpan.FromMinutes(1);
@@ -67,7 +71,13 @@ internal sealed class AlertWorker(AlertTrigger trigger, AlertEvaluator evaluator
                 }
                 foreach (var property in due.Order())
                 {
-                    try { await dispatcher.DispatchAsync(await evaluator.EvaluateAsync(property, stoppingToken), stoppingToken); }
+                    try
+                    {
+                        var result = await evaluator.EvaluateAsync(property, stoppingToken);
+                        await dispatcher.DispatchAsync(result, stoppingToken);
+                        // An opened or resolved incident can start an automation with an incident trigger.
+                        if (result.IncidentsChanged) automations?.PropertyChanged(property);
+                    }
                     catch (Exception error) when (error is not OperationCanceledException)
                     {
                         logger.LogWarning("Alert evaluation for property {PropertyId} failed ({ErrorType}).", property, error.GetType().Name);

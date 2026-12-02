@@ -84,3 +84,4 @@ This index lists substantial Codex development prompts in sequence. Each linked 
 80. 2026-11-30 · [Подравняване и икони в Live Growatt „Поток“](0080-growatt-flow-card-alignment.md)
 81. 2026-11-30 · [Компактен дизайн на страницата Smart Life / Tuya](0081-tuya-compact-redesign.md)
 82. 2026-11-30 · [Общи UI компоненти, формат на датите и DashboardTile](0082-shared-ui-and-dashboard-tiles.md)
+83. 2026-12-02 · [Автоматично управление на устройства – етап 1: двигател, защити, само симулация](0083-automation-device-actions-stage1.md)

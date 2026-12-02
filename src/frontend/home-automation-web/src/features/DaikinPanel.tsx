@@ -1,4 +1,5 @@
 import { PageHeader } from '../shared/PageHeader'
+import { useDeviceAutomation } from './automations/DeviceAutomation'
 import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router'
@@ -265,10 +266,13 @@ function AirConditionerCard({ device, property, writes, detailed }: {
   const fanOptions = fanChoices(device)
   const fanMenu = fanOptions.length > 0 && supportedAc && writes
   const modeChoices = device.controls.modes.map(value => ({ value, label: modeLabel(value), icon: <ModeIcon mode={value} /> }))
+  const automation = useDeviceAutomation(property.id, 'daikin', device.id, device.name)
 
   return <Card className="device-card daikin-card" data-power={device.power === 'off' ? 'off' : undefined}>
     <CardHead icon={<AirVent size={20} />} name={device.name}
       dot={<StatusDot tone={statusTone(device)} model={device.model} at={device.observedAt} timeZone={property.timeZone} />}>
+      {supportedAc && automation.badge}
+      {supportedAc && automation.items.length > 0 && <ActionMenu label={`Действия за ${device.name}`} items={automation.items} />}
       {supportedAc && !writes && <span className="daikin-lock" role="img" aria-label={lockReason} title={lockReason}>
         <Lock size={15} aria-hidden /></span>}
       {supportedAc && <button type="button" className="daikin-power" aria-label="Захранване" aria-pressed={on}
@@ -279,6 +283,7 @@ function AirConditionerCard({ device, property, writes, detailed }: {
       </button>}
     </CardHead>
     {!supportedAc && <ReadOnlyChip />}
+    {supportedAc && automation.dialog}
     <ControlFeedback feedback={feedback('power')} dismiss={setDismissed} />
     {device.fault && <p className="daikin-chip" data-tone="alarm">Грешка {device.fault}</p>}
     <div className="daikin-values">

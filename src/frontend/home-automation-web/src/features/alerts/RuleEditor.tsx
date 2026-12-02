@@ -162,7 +162,7 @@ export function RuleEditor({ property, catalog, initial, ruleId, revision, onSav
   </Card>
 }
 
-function GroupEditor({ group, depth, index, timeZone, nextId, onChange, onRemove }: {
+export function GroupEditor({ group, depth, index, timeZone, nextId, onChange, onRemove }: {
   group: RuleGroup; depth: number; index: SignalIndex; timeZone: string; nextId: () => string; onChange: (group: RuleGroup) => void
   onRemove?: () => void
 }) {
@@ -272,9 +272,10 @@ function ConditionEditor({ condition, index, timeZone, onChange, onRemove }: {
       {compatible.map(entry => <label key={signalKey(entry.signal)} className="check"><input type="checkbox" checked={selected.has(signalKey(entry.signal))}
         onChange={event => toggleExtra(entry, event.target.checked)} />{entry.label}</label>)}
       {condition.signals.length > 1 && <label>Combine<select className="input select-input" value={condition.aggregation}
-        onChange={event => onChange({ ...condition, aggregation: event.target.value as 'any' | 'all' })}>
+        onChange={event => onChange({ ...condition, aggregation: event.target.value as 'any' | 'all' | 'sum' })}>
         <option value="all">True when {aggregationLabel.all} matches</option>
         <option value="any">True when {aggregationLabel.any} matches</option>
+        {numeric && primary?.signal.kind === 'measurement' && <option value="sum">Compare {aggregationLabel.sum}</option>}
       </select></label>}
     </fieldset>}
     <label>Comparison<select className="input select-input" value={operator} onChange={event => setOperator(event.target.value as ConditionOperator)}>

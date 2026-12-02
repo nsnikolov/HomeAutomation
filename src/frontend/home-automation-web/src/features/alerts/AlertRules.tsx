@@ -12,18 +12,29 @@ import { Badge, Button, Card } from '../../shared/ui'
 import { formatDateTime } from '../../shared/dates'
 import { SeverityBadge } from './AlertBits'
 import { emptyRule, RuleEditor } from './RuleEditor'
+import { AutomationsSection } from '../automations/AutomationsSection'
 
 type Editing = { input: AlertRuleInput; ruleId?: number; revision?: number } | null
 type StatusFilter = '' | 'enabled' | 'disabled' | 'active'
 
-/** Automations area: alert rules. Device actions are a separate, future feature; alert rules never control equipment. */
+/**
+ * Automations area: alert rules, which only create incidents and notifications, and automations, which act on devices. Automations simulate
+ * until an Owner turns live execution on in Settings.
+ */
 export function AutomationsPage({ property, properties }: { property: Property; properties: Property[] }) {
   return <section aria-label="Automations">
     <PageHeader title="Automations"
       description="Alert rules watch telemetry and create incidents and notifications. They never switch or control equipment." />
-    <AlertRules property={property} properties={properties} />
-    <Card className="placeholder"><h2>Device actions</h2>
-      <p className="muted">Automatic device actions are not available yet. Equipment control stays on the provider pages.</p></Card>
+    <section aria-labelledby="automations-alerts" className="automations-part">
+      <h2 id="automations-alerts" className="automations-part-title">Аларми</h2>
+      <AlertRules property={property} properties={properties} />
+    </section>
+    <section aria-labelledby="automations-actions" className="automations-part">
+      <h2 id="automations-actions" className="automations-part-title">Автоматизации</h2>
+      <p className="muted">Автоматизациите действат върху устройства: тригер, условия, действия и защити. По подразбиране само симулират и
+        записват какво щяха да направят.</p>
+      <AutomationsSection property={property} />
+    </section>
   </section>
 }
 

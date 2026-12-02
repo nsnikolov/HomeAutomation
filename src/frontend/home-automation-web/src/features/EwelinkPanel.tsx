@@ -1,4 +1,5 @@
 import { memo, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useDeviceAutomation } from './automations/DeviceAutomation'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router'
 import { Droplet, Lock, Power, RefreshCw, ShieldCheck } from 'lucide-react'
@@ -219,6 +220,7 @@ const EwelinkCard = memo(function EwelinkCard({ device, property, assignable, ma
   })
   const [asking, setAsking] = useState<boolean | null>(null)
   const [askNoConfirmation, setAskNoConfirmation] = useState(false)
+  const automation = useDeviceAutomation(property.id, 'ewelink', device.id, device.name)
   const [dismissed, setDismissed] = useState<string | null>(null)
   const result = command.data && command.data.id !== device.relayCommand?.id ? command.data : device.relayCommand
   const own = !!result && result.id === command.data?.id
@@ -278,6 +280,7 @@ const EwelinkCard = memo(function EwelinkCard({ device, property, assignable, ma
       label: 'Искай потвърждение при вкл./изкл.', checked: !!device.requiresRelayConfirmation, disabled: confirmation.isPending,
       onSelect: () => device.requiresRelayConfirmation ? setAskNoConfirmation(true) : confirmation.mutate(true),
     }] : []),
+    ...(device.relayCapable ? automation.items : []),
   ]
   const supported = device.supportedMetrics ?? device.measurements?.map(reading => reading.metric) ?? []
 
@@ -285,6 +288,7 @@ const EwelinkCard = memo(function EwelinkCard({ device, property, assignable, ma
     data-power={device.relayCapable && relay === false ? 'off' : undefined}>
     <CardHead icon={<DeviceKindIcon kind={device.icon} />} name={device.name}
       dot={<StatusDot tone={tone(device)} model={device.model} at={newest} timeZone={property.timeZone} />}>
+      {device.relayCapable && automation.badge}
       {items.length > 0 && <ActionMenu label={`Действия за ${device.name}`} items={items} />}
       {device.relayCapable && <span className="daikin-power-wrap">
         <button type="button" className="daikin-power" aria-pressed={relay === true}
@@ -330,6 +334,7 @@ const EwelinkCard = memo(function EwelinkCard({ device, property, assignable, ma
       errorText={() => 'Настройката не беше запазена. Само собственик на имота може да я промени.'}>
       <p>Командите към {device.name} ще се изпълняват без потвърждение. Продължи?</p>
     </ConfirmDialog>
+    {device.relayCapable && automation.dialog}
     {assignable && <AssignHere property={property.id} assign={() => api.assignEwelink(property.id, device.id, null)} />}
     <Details open={detailed} rows={[
       ['Модел', device.model || '—'],

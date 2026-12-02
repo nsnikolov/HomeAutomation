@@ -1,0 +1,219 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import type { ReactNode } from 'react'
+import { afterEach, expect, it, vi } from 'vitest'
+import { alertsApi, type SignalCatalogEntry } from '../../shared/alerts'
+import { ActionMenu } from '../../shared/ActionMenu'
+import {
+  automationsApi, type AutomationOverview, type AutomationRuleView, type AutomationRun, type AutomationTarget,
+} from '../../shared/automations'
+import { AutomationEditor, emptyAutomation, validateAutomation } from './AutomationEditor'
+import { AutomationsSection } from './AutomationsSection'
+import { AutomationSettings } from './AutomationSettings'
+import { useDeviceAutomation } from './DeviceAutomation'
+
+const property = { id: 1, name: 'Countryside House', timeZone: 'Europe/Sofia' }
+
+const target = (patch: Partial<AutomationTarget> & Pick<AutomationTarget, 'deviceId' | 'name'>): AutomationTarget => ({
+  provider: 'ewelink', kind: 'SmartSwitch', publicId: `pub${patch.deviceId}`, eligible: true, ineligibleReason: null, allowAutomation: true,
+  minOnMinutes: 0, minOffMinutes: 0, online: true, writesEnabled: true,
+  capabilities: [{ operation: 'power', values: ['on', 'off'], range: null }],
+  state: { power: 'off', mode: null, target: null, fan: null, observedAt: '2026-12-01T09:59:00Z' }, lastManualCommandAt: null, ...patch,
+})
+const boiler = target({ deviceId: 7, name: 'Boiler' })
+const cooker = target({ deviceId: 8, name: 'Cooker', allowAutomation: false })
+const altherma = target({ deviceId: 9, name: 'Altherma', provider: 'daikin', kind: 'HeatPump', eligible: false,
+  ineligibleReason: 'Daikin Altherma heat pumps are read-only.' })
+const devices = [boiler, cooker, altherma]
+
+const rule: AutomationRuleView = {
+  id: 3, propertyId: 1, name: 'Спиране на тока – изключи бойлер и печка', description: null, enabled: false, mode: 'simulate', effectiveMode: 'simulate',
+  trigger: { kind: 'incident', incidentFamily: 'grid.outage', incidentEdge: 'opened' },
+  actions: [{ deviceId: 7, operation: 'power', value: 'off' }, { deviceId: 8, operation: 'power', value: 'off' }],
+  cooldownMinutes: 10, maxRunsPerHour: 4, priority: 50, templateCode: 'outage-shed-loads', revision: 1, createdAt: '2026-12-01T08:00:00Z',
+  updatedAt: '2026-12-01T08:00:00Z', status: { phase: 'inactive', result: 'unknown', lastEvaluatedAt: null, lastFiredAt: null },
+  warnings: ['Cooker does not allow automation yet; its actions are skipped.'],
+}
+
+const overview = (patch: Partial<AutomationOverview> = {}, settings: Partial<AutomationOverview['settings']> = {}): AutomationOverview => ({
+  canManage: true, isOwner: true, rules: [rule], incidentFamilies: [{ key: 'grid.outage', label: 'Grid power unavailable' }], ...patch,
+  settings: { live: false, stopped: false, stoppedAt: null, manualHoldMinutes: 60, ...settings },
+})
+
+const run = (patch: Partial<AutomationRun>): AutomationRun => ({
+  id: 1, ruleId: 3, ruleName: rule.name, fireId: 'f1', occurredAt: '2026-12-01T10:05:00Z', triggerKind: 'incident',
+  trigger: { summary: 'Incident “Grid power unavailable” opened', at: '2026-12-01T10:04:30Z' }, actionIndex: 0, deviceId: 7, deviceName: 'Boiler',
+  operation: 'power', value: 'off', mode: 'simulate', result: 'wouldRun', reason: null, reasonDetail: null, resolvedAt: '2026-12-01T10:05:00Z', ...patch,
+})
+
+function show(node: ReactNode) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(<QueryClientProvider client={client}>{node}</QueryClientProvider>)
+}
+
+afterEach(() => vi.restoreAllMocks())
+
+it('shows the simulation status, rules with their trigger and actions, and stops everything after confirmation', async () => {
+  vi.spyOn(automationsApi, 'overview').mockResolvedValue(overview())
+  vi.spyOn(automationsApi, 'devices').mockResolvedValue(devices)
+  vi.spyOn(automationsApi, 'runs').mockResolvedValue([])
+  vi.spyOn(alertsApi, 'catalog').mockResolvedValue([])
+  const stop = vi.spyOn(automationsApi, 'stop').mockResolvedValue(undefined)
+  show(<AutomationsSection property={property} />)
+
+  expect(await screen.findByText('Автоматизации: само симулация')).toHaveAttribute('data-tone', 'warn')
+  const row = (await screen.findAllByText(rule.name)).map(element => element.closest('tr')).find(Boolean)!
+  expect(row).toHaveTextContent('Инцидент „Grid power unavailable“ се отвори')
+  expect(row).toHaveTextContent('Boiler: изключи')
+  expect(row).toHaveTextContent('Cooker: изключи')
+  expect(row).toHaveTextContent('Симулация')
+  expect(row).toHaveTextContent('Cooker does not allow automation yet')
+
+  fireEvent.click(screen.getByRole('button', { name: 'Спри всички' }))
+  const dialog = await screen.findByRole('dialog')
+  expect(stop).not.toHaveBeenCalled()
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Спри всички' }))
+  await waitFor(() => expect(stop).toHaveBeenCalledWith(1))
+})
+
+it('shows active and stopped states, and only an Owner resumes', async () => {
+  vi.spyOn(automationsApi, 'overview').mockResolvedValue(overview({}, { live: true }))
+  vi.spyOn(automationsApi, 'devices').mockResolvedValue(devices)
+  vi.spyOn(automationsApi, 'runs').mockResolvedValue([])
+  vi.spyOn(alertsApi, 'catalog').mockResolvedValue([])
+  const first = show(<AutomationsSection property={property} />)
+  expect(await screen.findByText('Автоматизации: активни')).toHaveAttribute('data-tone', 'ok')
+  first.unmount()
+
+  vi.spyOn(automationsApi, 'overview').mockResolvedValue(overview({ isOwner: false }, { stopped: true, stoppedAt: '2026-12-01T10:00:00Z' }))
+  const second = show(<AutomationsSection property={property} />)
+  expect(await screen.findByText('Спрени')).toHaveAttribute('data-tone', 'alarm')
+  expect(screen.getByText(/спрени от 01\.12\.2026, 12:00/)).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Пусни отново' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Спри всички' })).not.toBeInTheDocument()
+  second.unmount()
+
+  vi.spyOn(automationsApi, 'overview').mockResolvedValue(overview({}, { stopped: true }))
+  const resume = vi.spyOn(automationsApi, 'resume').mockResolvedValue(undefined)
+  show(<AutomationsSection property={property} />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Пусни отново' }))
+  await waitFor(() => expect(resume).toHaveBeenCalledWith(1))
+})
+
+it('lists runs in local time with readable reasons and filters by rule, device and result', async () => {
+  vi.spyOn(automationsApi, 'overview').mockResolvedValue(overview())
+  vi.spyOn(automationsApi, 'devices').mockResolvedValue(devices)
+  vi.spyOn(alertsApi, 'catalog').mockResolvedValue([])
+  const runs = vi.spyOn(automationsApi, 'runs').mockResolvedValue([
+    run({}),
+    run({ id: 2, actionIndex: 1, deviceId: 8, deviceName: 'Cooker', result: 'skipped', reason: 'automationNotAllowed' }),
+  ])
+  show(<AutomationsSection property={property} />)
+  const history = await screen.findByRole('region', { name: 'История на изпълненията' })
+  const cells = await within(history).findAllByText('01.12.2026, 12:05')
+  expect(cells).toHaveLength(2)
+  expect(history).not.toHaveTextContent(/UTC|GMT/)
+  expect(history).toHaveTextContent('Щеше да се изпълни')
+  expect(history).toHaveTextContent('Пропуснато')
+  expect(history).toHaveTextContent('Устройството не разрешава автоматизация')
+  expect(history).toHaveTextContent('Инцидент (01.12.2026, 12:04)')
+
+  fireEvent.change(within(history).getByLabelText('Резултат'), { target: { value: 'skipped' } })
+  await waitFor(() => expect(runs).toHaveBeenLastCalledWith(1, { ruleId: undefined, deviceId: undefined, result: 'skipped' }, expect.anything()))
+  fireEvent.change(within(history).getByLabelText('Устройство'), { target: { value: '8' } })
+  fireEvent.change(within(history).getByLabelText('Правило'), { target: { value: '3' } })
+  await waitFor(() => expect(runs).toHaveBeenLastCalledWith(1, { ruleId: 3, deviceId: 8, result: 'skipped' }, expect.anything()))
+})
+
+it('edits a schedule automation: only allowed devices can be chosen, live stays locked, and the rule is saved', async () => {
+  expect(validateAutomation(emptyAutomation())).toEqual(['Дай име на автоматизацията.', 'Добави поне едно условие.', 'Добави поне едно действие.'])
+  const create = vi.spyOn(automationsApi, 'create').mockResolvedValue({ id: 11 })
+  const saved = vi.fn()
+  show(<AutomationEditor property={property} overview={overview()} devices={devices} catalog={[] as SignalCatalogEntry[]} initial={emptyAutomation()}
+    onSaved={saved} onCancel={() => undefined} />)
+
+  expect(screen.getByRole('option', { name: /Изпълнение \(заключено\)/ })).toBeDisabled()
+  expect(screen.getByText(/Изпълнението е заключено/)).toBeInTheDocument()
+  fireEvent.change(screen.getByLabelText('Име'), { target: { value: 'Сутрешно изключване' } })
+  fireEvent.click(screen.getByLabelText('График'))
+  fireEvent.change(screen.getByLabelText('Час (чч:мм)'), { target: { value: '7:5' } })
+  fireEvent.click(screen.getByLabelText('Сб'))
+  fireEvent.click(screen.getByRole('button', { name: 'Добави действие' }))
+  const action = within(screen.getByRole('group', { name: 'Действие 1' }))
+  const device = action.getByLabelText('Устройство')
+  expect(within(device).getByRole('option', { name: 'Boiler' })).toBeEnabled()
+  expect(within(device).getByRole('option', { name: 'Cooker — автоматизацията не е разрешена' })).toBeDisabled()
+  expect(within(device).queryByRole('option', { name: /Altherma/ })).not.toBeInTheDocument()
+  expect(screen.getByText(/Разреши автоматизация/)).toBeInTheDocument()
+  fireEvent.change(action.getByLabelText('Стойност'), { target: { value: 'off' } })
+
+  fireEvent.click(screen.getByRole('button', { name: 'Запази' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('Въведи час във формат чч:мм')
+  expect(create).not.toHaveBeenCalled()
+  fireEvent.change(screen.getByLabelText('Час (чч:мм)'), { target: { value: '07:05' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Запази' }))
+  await waitFor(() => expect(create).toHaveBeenCalled())
+  expect(create.mock.calls[0]![1]).toMatchObject({
+    name: 'Сутрешно изключване', mode: 'simulate',
+    trigger: { kind: 'schedule', schedule: { time: '07:05', days: ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'] } },
+    actions: [{ deviceId: 7, operation: 'power', value: 'off' }],
+  })
+  await waitFor(() => expect(saved).toHaveBeenCalledWith('„Сутрешно изключване“ е създадена.'))
+})
+
+function DeviceMenu({ publicId, name }: { publicId: string; name: string }) {
+  const automation = useDeviceAutomation(1, 'ewelink', publicId, name)
+  return <div>{automation.badge}{automation.items.length > 0 && <ActionMenu label={`Действия за ${name}`} items={automation.items} />}{automation.dialog}</div>
+}
+
+it('lets an Owner allow automation for a device after confirmation and marks the card', async () => {
+  vi.spyOn(automationsApi, 'overview').mockResolvedValue(overview())
+  vi.spyOn(automationsApi, 'devices').mockResolvedValue(devices)
+  const setDevice = vi.spyOn(automationsApi, 'setDevice').mockResolvedValue(undefined)
+  show(<><DeviceMenu publicId="pub8" name="Cooker" /><DeviceMenu publicId="pub7" name="Boiler" /></>)
+
+  // Boiler already allows automation: it carries the icon.
+  expect(await screen.findByRole('img', { name: 'Автоматизацията е разрешена' })).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Действия за Cooker' }))
+  const item = screen.getByRole('menuitemcheckbox', { name: /Разреши автоматизация/ })
+  expect(item).toHaveAttribute('aria-checked', 'false')
+  fireEvent.click(item)
+  const dialog = await screen.findByRole('dialog')
+  expect(dialog).toHaveTextContent('само симулират')
+  expect(setDevice).not.toHaveBeenCalled()
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Разреши' }))
+  await waitFor(() => expect(setDevice).toHaveBeenCalledWith(1, 8, true))
+
+  // Turning it off needs no confirmation.
+  fireEvent.click(screen.getByRole('button', { name: 'Действия за Boiler' }))
+  fireEvent.click(screen.getByRole('menuitemcheckbox', { name: /Разреши автоматизация/ }))
+  await waitFor(() => expect(setDevice).toHaveBeenCalledWith(1, 7, false))
+})
+
+it('offers no automation item to non-owners or for read-only equipment', async () => {
+  vi.spyOn(automationsApi, 'overview').mockResolvedValue(overview({ isOwner: false }))
+  vi.spyOn(automationsApi, 'devices').mockResolvedValue(devices)
+  show(<><DeviceMenu publicId="pub8" name="Cooker" /><DeviceMenu publicId="pub9" name="Altherma" /></>)
+  expect(await screen.findByRole('img', { name: 'Автоматизацията е разрешена' }).catch(() => null)).toBeNull()
+  expect(screen.queryByRole('button', { name: /Действия за/ })).not.toBeInTheDocument()
+})
+
+it('turns live execution on only for an Owner and only after confirming the consequences', async () => {
+  vi.spyOn(automationsApi, 'overview').mockResolvedValue(overview())
+  const setLive = vi.spyOn(automationsApi, 'setLive').mockResolvedValue(undefined)
+  const owner = show(<AutomationSettings property={property} />)
+  const toggle = await screen.findByRole('switch', { name: /Реално изпълнение/ })
+  expect(toggle).not.toBeChecked()
+  fireEvent.click(toggle)
+  const dialog = await screen.findByRole('dialog')
+  expect(dialog).toHaveTextContent('реални команди')
+  expect(setLive).not.toHaveBeenCalled()
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Включи реалното изпълнение' }))
+  await waitFor(() => expect(setLive).toHaveBeenCalledWith(1, true))
+  owner.unmount()
+
+  vi.spyOn(automationsApi, 'overview').mockResolvedValue(overview({ isOwner: false }))
+  show(<AutomationSettings property={property} />)
+  expect(await screen.findByRole('switch', { name: /Реално изпълнение/ })).toBeDisabled()
+  expect(screen.getByText(/Само Owner/)).toBeInTheDocument()
+})

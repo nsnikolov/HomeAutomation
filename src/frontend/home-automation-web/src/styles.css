@@ -774,3 +774,26 @@ h3 { font-size: .98rem; font-weight: 650; }
 .energy-raw-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 2px 12px; margin: 0; padding: 0; list-style: none; }
 .energy-raw-list li { display: flex; justify-content: space-between; gap: 8px; font-variant-numeric: tabular-nums; }
 .ewelink-today { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: .84rem; color: #3d4d61; }
+
+/* Automations (stage 1): status line, sections, device badge. */
+.automations-part { margin-top: 18px; }
+.automations-part-title { font-size: 1.25rem; margin: 18px 0 8px; padding-top: 12px; border-top: 1px solid var(--border); }
+.automation-status { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 12px; margin: 8px 0 14px; border-radius: 8px;
+  border: 1px solid var(--border); background: #f7f9fb; }
+.automation-status[data-tone="warn"] { border-color: #e7cf8a; background: #fff8e1; }
+.automation-status[data-tone="ok"] { border-color: #9fd3b8; background: #eaf7f0; }
+.automation-status[data-tone="alarm"] { border-color: #e3a4a4; background: #fdecec; }
+.automation-status .daikin-chip { align-self: center; font-weight: 650; }
+.automation-status .muted { flex: 1 1 260px; }
+.automation-stop { color: #a3221c; border-color: #a3221c; }
+.automation-actions { margin: 0; padding-left: 18px; }
+.automation-trigger-kind, .automation-days { display: flex; flex-wrap: wrap; gap: 6px 16px; border: 0; padding: 0; margin: 0 0 10px; }
+.automation-days legend { font-weight: 600; margin-bottom: 4px; }
+.automation-action { margin-bottom: 10px; }
+.automation-badge { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%;
+  background: #e3f5eb; color: #08644d; flex: none; }
+.automation-settings { margin: 16px 0; }
+.automation-warning { color: #7a5400; font-size: .85rem; margin: 4px 0 0; }
+.badge.tone-ok { background: #e3f5eb; color: #08644d; }
+.badge.tone-info { background: #e8f1fb; color: #1d4f8a; }
+.badge.tone-alarm { background: #fdecec; color: #a3221c; }

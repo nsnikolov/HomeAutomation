@@ -112,6 +112,10 @@ export function useLiveUpdates(propertyId: number) {
       void client.invalidateQueries({ queryKey: ['property', event.propertyId, 'alerts'] })
       void client.invalidateQueries({ queryKey: ['notifications', 'summary'] })
     })
+    // Automations: run history and rule status refresh after the engine recorded runs or changed an incident.
+    connection.on('automationsChanged', (event: { propertyId: number }) => {
+      void client.invalidateQueries({ queryKey: ['property', event.propertyId, 'automations'] })
+    })
     connection.on('notificationsChanged', () => { void refreshNotifications(client) })
     connection.on('browserNotification', (message: unknown) => {
       window.dispatchEvent(new CustomEvent('homeautomation:browser-notification', { detail: message }))
@@ -130,6 +134,7 @@ export function useLiveUpdates(propertyId: number) {
       connection.off('ewelinkChanged')
       connection.off('dashboardChanged')
       connection.off('alertsChanged')
+      connection.off('automationsChanged')
       connection.off('notificationsChanged')
       connection.off('browserNotification')
       void connection.stop().catch(() => undefined)

@@ -288,6 +288,8 @@ describe('today energy', () => {
   const row = (name: string) => screen.getByRole('heading', { name }).closest('.ewelink-card')!.querySelector('.ewelink-today') as HTMLElement
 
   it('shows a measured value, an estimate chip with coverage, and “—” with the reason when data is short', async () => {
+    // “обновено 23:45” shows the time alone for a same-day update; pin today to the fixture's day so the test does not depend on the date.
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-30T21:50:00Z'))
     vi.spyOn(api, 'ewelink').mockResolvedValue(state([
       relay({ id: 'a', name: 'Boiler', todayEnergy: day({ source: 'measured', status: 'measured', coverage: 1 }) }),
       relay({ id: 'b', name: 'Cooker', todayEnergy: day({}) }),

@@ -19,8 +19,11 @@ public enum LogicalOperator { And, Or }
 /// <summary>A measurement series, a device's reported connectivity, or a device domain event (offline or fault).</summary>
 public enum SignalKind { Measurement, Connectivity, DeviceEvent }
 
-/// <summary>How a condition with several signals combines them. Single needs exactly one signal.</summary>
-public enum SignalAggregation { Single, Any, All }
+/// <summary>
+/// How a condition with several signals combines them. Single needs exactly one signal. Sum adds numeric readings of the same metric
+/// (for example PV power of two inverters) and compares the total; any unusable reading makes the sum Unknown.
+/// </summary>
+public enum SignalAggregation { Single, Any, All, Sum }
 
 public enum SignalValueType { Number, Boolean, Status, Event }
 
@@ -160,6 +163,8 @@ public static class AlertSignals
             }
             if (condition.Aggregation == SignalAggregation.Single && condition.Signals.Count != 1)
                 errors.Add($"{label} selects one signal; choose Any or All to combine several.");
+            if (condition.Aggregation == SignalAggregation.Sum && condition.Signals.Count < 2)
+                errors.Add($"{label} adds up at least two signals.");
             if (condition.Signals.Distinct().Count() != condition.Signals.Count) errors.Add($"{label} lists a signal twice.");
             foreach (var signal in condition.Signals)
             {
@@ -173,6 +178,8 @@ public static class AlertSignals
                 errors.Add($"{label} combines different kinds of signals. Use one metric per condition.");
             if (!Operators(type, first.Kind).Contains(condition.Operator))
                 errors.Add($"{label}: {Describe(condition.Operator)} is not available for {type.ToString().ToLowerInvariant()} signals.");
+            if (condition.Aggregation == SignalAggregation.Sum && (type != SignalValueType.Number || first.Kind != SignalKind.Measurement))
+                errors.Add($"{label}: only numeric measurements can be added up.");
 
             var expectedUnit = first.Kind == SignalKind.Measurement && first.Metric is { } metric ? Telemetry.Unit(metric) : null;
             if (type == SignalValueType.Number)
@@ -326,11 +333,62 @@ public static class RuleEvaluator
 
         Truth Condition(RuleCondition condition)
         {
+            if (condition.Aggregation == SignalAggregation.Sum) return Sum(condition);
             var signals = condition.Signals.Select(signal => Signal(condition, read(condition, signal))).ToArray();
             var value = condition.Aggregation == SignalAggregation.All ? AlertSignals.And(signals.Select(item => item.Result))
                 : AlertSignals.Or(signals.Select(item => item.Result));
             conditions.Add(new ConditionEvidence(condition.Id, value, signals));
             return value;
+        }
+
+        // The total of every reading, compared like a single value. Each signal's evidence carries the condition's result.
+        Truth Sum(RuleCondition condition)
+        {
+            var readings = condition.Signals.Select(signal => read(condition, signal)).ToArray();
+            var problems = readings.Select(reading => Problem(condition, reading)).ToArray();
+            Truth value;
+            if (problems.Any(problem => problem is not null)) value = Truth.Unknown;
+            else
+            {
+                foreach (var reading in readings)
+                    if (newest is null || reading.ObservedAt > newest) newest = reading.ObservedAt;
+                var total = readings.Sum(reading => reading.Number!.Value);
+                value = Compare(condition, total) ? Truth.True : Truth.False;
+            }
+            var signals = readings.Select((reading, index) => problems[index] is { } problem
+                ? new SignalEvidence(reading.Signal, reading.Label, Truth.Unknown, problem.Quality, reading.Number, reading.Flag, reading.Text,
+                    reading.ObservedAt, reading.Events, problem.Reason)
+                : new SignalEvidence(reading.Signal, reading.Label, value, SignalQuality.Fresh, reading.Number, reading.Flag, reading.Text,
+                    reading.ObservedAt, reading.Events, null)).ToArray();
+            conditions.Add(new ConditionEvidence(condition.Id, value, signals));
+            return value;
+        }
+
+        (SignalQuality Quality, string Reason)? Problem(RuleCondition condition, SignalReading reading)
+        {
+            if (reading.Unavailable is { } unavailable) return (SignalQuality.Unavailable, unavailable);
+            if (reading.ObservedAt is not { } observed) return (SignalQuality.Missing, "No reading has been recorded.");
+            if (observed > now + AlertLimits.FutureTolerance) return (SignalQuality.Invalid, "The reading is timestamped in the future.");
+            if (now - observed > TimeSpan.FromSeconds(condition.FreshnessSeconds))
+                return (SignalQuality.Stale, "The latest reading is older than the allowed age.");
+            if (reading.Number is not { } number || !double.IsFinite(number)) return (SignalQuality.Invalid, "The reading is not a number.");
+            return null;
+        }
+
+        bool Compare(RuleCondition condition, double number)
+        {
+            var threshold = condition.Number!.Value;
+            if (latched && condition.RecoveryNumber is { } recovery)
+                return condition.Operator is ConditionOperator.LessThan or ConditionOperator.LessThanOrEqual ? number <= recovery : number >= recovery;
+            return condition.Operator switch
+            {
+                ConditionOperator.Equals => number.Equals(threshold),
+                ConditionOperator.NotEquals => !number.Equals(threshold),
+                ConditionOperator.LessThan => number < threshold,
+                ConditionOperator.LessThanOrEqual => number <= threshold,
+                ConditionOperator.GreaterThan => number > threshold,
+                _ => number >= threshold,
+            };
         }
 
         SignalEvidence Signal(RuleCondition condition, SignalReading reading)

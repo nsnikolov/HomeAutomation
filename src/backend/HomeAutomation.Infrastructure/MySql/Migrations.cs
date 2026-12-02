@@ -105,6 +105,19 @@ public sealed class Migrations(Database database, ILogger<Migrations>? logger = 
     private const string HeatPumpEnergyMigration = ".024_heatpump_energy.sql";
     private const string DeviceEnergyMigration = ".025_device_energy_days.sql";
     private const string DashboardTilesMigration = ".026_dashboard_tiles.sql";
+    private const string AutomationsMigration = ".027_automations.sql";
+    private volatile bool automationsReady;
+
+    /// <summary>
+    /// Automation rules need migration 027, and 021 for incident triggers and failure incidents. Until both are recorded the automation
+    /// routes answer 503 and the engine waits; other readiness checks ignore them.
+    /// </summary>
+    public async Task<bool> VerifyAutomationsAsync(CancellationToken ct)
+    {
+        if (automationsReady) return true;
+        automationsReady = await RecordedAsync([AlertsMigration, AutomationsMigration], ct);
+        return automationsReady;
+    }
     private bool deviceEnergyReady;
     private volatile bool dashboardTilesReady;
 
@@ -213,6 +226,7 @@ public sealed class Migrations(Database database, ILogger<Migrations>? logger = 
                 !name.EndsWith(HeatPumpEnergyMigration, StringComparison.Ordinal) &&
                 !name.EndsWith(DeviceEnergyMigration, StringComparison.Ordinal) &&
                 !name.EndsWith(DashboardTilesMigration, StringComparison.Ordinal) &&
+                !name.EndsWith(AutomationsMigration, StringComparison.Ordinal) &&
                 !ConfigurationMigrations.Contains(name, StringComparer.Ordinal) &&
                 (includeTuya || !name.EndsWith(".005_tuya_cloud.sql", StringComparison.Ordinal)) &&
                 (includeDashboard || !name.EndsWith(".011_monitoring_dashboard.sql", StringComparison.Ordinal)) &&

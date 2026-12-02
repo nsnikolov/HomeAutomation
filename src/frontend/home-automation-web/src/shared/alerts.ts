@@ -17,7 +17,7 @@ export type Truth = 'true' | 'false' | 'unknown'
 export type ConditionOperator = 'equals' | 'notEquals' | 'lessThan' | 'lessThanOrEqual' | 'greaterThan' | 'greaterThanOrEqual'
   | 'isTrue' | 'isFalse' | 'eventOccurred' | 'stateChanged'
 export type SignalKind = 'measurement' | 'connectivity' | 'deviceEvent'
-export type Aggregation = 'single' | 'any' | 'all'
+export type Aggregation = 'single' | 'any' | 'all' | 'sum'
 export type ValueType = 'number' | 'boolean' | 'status' | 'event'
 export type RulePhase = 'inactive' | 'pending' | 'active' | 'recovering'
 export type NotificationKind = 'activated' | 'escalated' | 'deescalated' | 'resolved' | 'reminder'
@@ -177,7 +177,7 @@ export const operatorLabel: Record<ConditionOperator, string> = {
 }
 
 export const aggregationLabel: Record<Aggregation, string> = {
-  single: 'the selected signal', any: 'any selected signal', all: 'every selected signal',
+  single: 'the selected signal', any: 'any selected signal', all: 'every selected signal', sum: 'the sum of the selected signals',
 }
 
 /**
@@ -220,7 +220,8 @@ export const unavailableSignal = 'an unavailable signal'
 export function conditionText(condition: RuleCondition, labels: Map<string, string>) {
   const names = condition.signals.map(signal => labels.get(signalKey(signal)) ?? unavailableSignal)
   const subject = condition.signals.length > 1
-    ? `${condition.aggregation === 'all' ? 'every one of' : 'any of'} ${names.join(', ')}` : names[0] ?? 'a signal'
+    ? `${condition.aggregation === 'all' ? 'every one of' : condition.aggregation === 'sum' ? 'the sum of' : 'any of'} ${names.join(', ')}`
+    : names[0] ?? 'a signal'
   if (condition.operator === 'eventOccurred') return `${subject} in the last ${duration(condition.windowSeconds ?? 0)}`
   if (condition.operator === 'stateChanged') return `${subject} changed in the last ${duration(condition.windowSeconds ?? 0)}`
   if (condition.operator === 'isTrue' || condition.operator === 'isFalse') return `${subject} ${operatorLabel[condition.operator]}`

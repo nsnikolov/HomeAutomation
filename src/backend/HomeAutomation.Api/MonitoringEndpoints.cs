@@ -71,6 +71,7 @@ internal static class MonitoringEndpoints
         property.MapLogicalDevices();
         property.MapPropertyManagement();
         property.MapAlerts();
+        property.MapAutomations();
         api.MapPropertyAdministration();
         api.MapNotifications();
     }

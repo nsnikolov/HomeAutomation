@@ -27,7 +27,8 @@ public sealed class AlertEvaluator(Database database, TimeProvider clock, AlertO
         return (await db.QueryAsync<long>(Query("""
             SELECT p.id FROM properties p WHERE p.deleted_at_utc IS NULL AND (
                 EXISTS (SELECT 1 FROM alert_rules r WHERE r.property_id = p.id AND r.enabled AND r.deleted_at_utc IS NULL) OR
-                EXISTS (SELECT 1 FROM alert_incidents i WHERE i.property_id = p.id AND i.status = 'active'))
+                EXISTS (SELECT 1 FROM alert_incidents i WHERE i.property_id = p.id AND i.status = 'active'
+                        AND i.correlation_key NOT LIKE 'automation.%'))
             ORDER BY p.id
             """, ct))).ToArray();
     }
@@ -53,7 +54,8 @@ public sealed class AlertEvaluator(Database database, TimeProvider clock, AlertO
         if (!await db.ExecuteScalarAsync<bool>(Query("""
                 SELECT EXISTS (SELECT 1 FROM properties WHERE id = @property AND deleted_at_utc IS NULL) AND (
                        EXISTS (SELECT 1 FROM alert_rules WHERE property_id = @property AND enabled AND deleted_at_utc IS NULL) OR
-                       EXISTS (SELECT 1 FROM alert_incidents WHERE property_id = @property AND status = 'active'))
+                       EXISTS (SELECT 1 FROM alert_incidents WHERE property_id = @property AND status = 'active'
+                               AND correlation_key NOT LIKE 'automation.%'))
                 """, ct, new { property })))
             return AlertEvaluationResult.Unchanged(property);
         // The lock row is created outside the transaction: INSERT IGNORE never upgrades a shared lock, so concurrent first evaluations
@@ -140,7 +142,7 @@ public sealed class AlertEvaluator(Database database, TimeProvider clock, AlertO
         var incidents = (await db.QueryAsync<IncidentRow>(Query("""
             SELECT id AS Id, correlation_key AS CorrelationKey, title AS Title, severity AS Severity, started_at_utc AS StartedAt,
                    last_notified_at_utc AS LastNotifiedAt
-            FROM alert_incidents WHERE property_id = @property AND status = 'active' FOR UPDATE
+            FROM alert_incidents WHERE property_id = @property AND status = 'active' AND correlation_key NOT LIKE 'automation.%' FOR UPDATE
             """, ct, new { property }, tx))).ToDictionary(row => row.CorrelationKey, StringComparer.Ordinal);
         var incidentIds = incidents.Values.Select(row => row.Id).ToArray();
         var contributors = incidentIds.Length == 0 ? [] : (await db.QueryAsync<ContributorRow>(Query("""

@@ -97,6 +97,22 @@ if (clearRooms is not null && (cleanupSimulator is not null || initializeLogical
     Environment.ExitCode = 1;
     return;
 }
+AutomationExamplesCommand.Options? automationExamples;
+try { automationExamples = AutomationExamplesCommand.Parse(args); }
+catch (AutomationExamplesArgumentException error)
+{
+    Console.Error.WriteLine(error.Message);
+    Environment.ExitCode = 1;
+    return;
+}
+if (automationExamples is not null && (clearRooms is not null || cleanupSimulator is not null || initializeLogical is not null ||
+    backfillTelemetry is not null || importProvider is not null || migrate || bootstrap || discoverGrowatt || createProperty ||
+    promoteInitialOwner || rotateConfigurationKeys || convertConfigurationIdentifiers))
+{
+    Console.Error.WriteLine("Run the automation examples command by itself.");
+    Environment.ExitCode = 1;
+    return;
+}
 if (importProvider is not null && (migrate || bootstrap || discoverGrowatt || createProperty || promoteInitialOwner ||
     rotateConfigurationKeys || convertConfigurationIdentifiers))
 {
@@ -120,7 +136,8 @@ if ((createProperty || promoteInitialOwner) && (migrate || bootstrap || discover
 }
 var builder = WebApplication.CreateBuilder(args.Where(arg => !ProviderConfigurationStartup.IsImportArgument(arg) &&
     !TelemetryBackfillCommand.IsArgument(arg) && !LogicalDeviceInitializationCommand.IsArgument(arg) &&
-    !SimulatorCleanupCommand.IsArgument(arg) && !RoomAssignmentClearingCommand.IsArgument(arg) && arg is not
+    !SimulatorCleanupCommand.IsArgument(arg) && !RoomAssignmentClearingCommand.IsArgument(arg) &&
+    !AutomationExamplesCommand.IsArgument(arg) && arg is not
     ("--migrate" or "--bootstrap-user" or "--discover-growatt" or "--create-property" or "--promote-initial-owner" or
         "--rotate-configuration-keys" or "--convert-configuration-identifiers")).ToArray());
 builder.Logging.ClearProviders();
@@ -289,6 +306,18 @@ builder.Services.AddOptions<AlertOptions>().BindConfiguration("Alerts")
         options.DeliveryExpirySeconds is >= 60 and <= 86400, "Invalid alert sweep, renotification or delivery expiry setting.")
     .ValidateOnStart();
 builder.Services.AddSingleton(services => services.GetRequiredService<IOptions<AlertOptions>>().Value);
+builder.Services.AddOptions<AutomationOptions>().BindConfiguration("Automations")
+    .Validate(options => options.SweepSeconds is >= 10 and <= 600, "Invalid automation sweep setting.").ValidateOnStart();
+builder.Services.AddSingleton(services => services.GetRequiredService<IOptions<AutomationOptions>>().Value);
+builder.Services.AddSingleton<AutomationTriggerQueue>();
+builder.Services.AddSingleton<IAutomationTrigger>(services => services.GetRequiredService<AutomationTriggerQueue>());
+builder.Services.AddSingleton<AutomationEngine>();
+builder.Services.AddScoped<IAutomations, AutomationStore>();
+builder.Services.AddScoped<AutomationStore>();
+builder.Services.AddScoped<IAutomationDeviceControl, DaikinAutomationControl>();
+builder.Services.AddScoped<IAutomationDeviceControl, EwelinkAutomationControl>();
+builder.Services.AddSingleton<IAutomationSchema, AutomationSchema>();
+builder.Services.AddHostedService<AutomationWorker>();
 builder.Services.AddSingleton<AlertTrigger>();
 builder.Services.AddSingleton<IAlertTrigger>(services => services.GetRequiredService<AlertTrigger>());
 builder.Services.AddScoped<IAlertRules, AlertRuleStore>();
@@ -366,6 +395,17 @@ if (cleanupSimulator is not null)
 if (clearRooms is not null)
 {
     Environment.ExitCode = await RoomAssignmentClearingCommand.RunAsync(app, clearRooms);
+    return;
+}
+if (automationExamples is not null)
+{
+    // Provider profiles decide which devices automations can control, as in the running service.
+    if (!await providerConfiguration.LoadAsync(app))
+    {
+        Environment.ExitCode = 1;
+        return;
+    }
+    Environment.ExitCode = await AutomationExamplesCommand.RunAsync(app, automationExamples);
     return;
 }
 if (discoverGrowatt)

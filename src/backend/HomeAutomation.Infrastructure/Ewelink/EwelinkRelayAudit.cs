@@ -17,7 +17,7 @@ internal interface IEwelinkRelayAudit
 {
     Task<EwelinkRelayOutcome?> LatestAsync(string device, long property, CancellationToken ct);
     Task<string> BeginAsync(string actor, string device, long property, bool on, DateTimeOffset now, CancellationToken ct,
-        bool? confirmationRequired = null, bool? confirmed = null);
+        bool? confirmationRequired = null, bool? confirmed = null, long? automationRule = null);
     Task FinishAsync(string id, string status, DateTimeOffset? resolvedAt, CancellationToken ct);
     Task ReconcileAsync(string device, long property, bool on, DateTimeOffset observedAt, CancellationToken ct);
 }
@@ -36,18 +36,20 @@ internal sealed class EwelinkRelayAudit(Database database) : IEwelinkRelayAudit
     }
 
     public async Task<string> BeginAsync(string actor, string device, long property, bool on, DateTimeOffset now, CancellationToken ct,
-        bool? confirmationRequired = null, bool? confirmed = null)
+        bool? confirmationRequired = null, bool? confirmed = null, long? automationRule = null)
     {
         await using var db = await database.OpenAsync(ct);
         var id = Guid.NewGuid().ToString("N");
+        // automation_rule_id exists only after migration 027; manual commands never name it.
+        var (column, value) = automationRule is null ? ("", "") : (",automation_rule_id", ",@automationRule");
         try
         {
-            if (await db.ExecuteAsync(Query("""
+            if (await db.ExecuteAsync(Query($"""
                 INSERT INTO ewelink_relay_commands(id,device_id,property_id,actor_id,desired_on,requested_at_utc,status,
-                    confirmation_required,confirmed)
-                SELECT @id,public_id,@property,@actor,@on,@at,'pending',@confirmationRequired,@confirmed
+                    confirmation_required,confirmed{column})
+                SELECT @id,public_id,@property,@actor,@on,@at,'pending',@confirmationRequired,@confirmed{value}
                 FROM ewelink_devices WHERE public_id=@device AND owner_id=@actor AND property_id=@property
-                """, ct, new { id, device, property, actor, on, at = now.UtcDateTime, confirmationRequired, confirmed })) != 1)
+                """, ct, new { id, device, property, actor, on, at = now.UtcDateTime, confirmationRequired, confirmed, automationRule })) != 1)
                 throw new EwelinkFailure("notFound");
         }
         catch (MySqlException error) when (error.ErrorCode == MySqlErrorCode.DuplicateKeyEntry)
