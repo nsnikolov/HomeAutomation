@@ -1,6 +1,6 @@
 import { lazy, Suspense, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowUpRight, Bell, ChartNoAxesCombined, ChevronDown, CircuitBoard, History as HistoryIcon, House, LayoutGrid, LogOut, Settings, Snowflake, Zap } from 'lucide-react'
+import { ArrowUpRight, Bell, ChartColumn, ChartNoAxesCombined, ChevronDown, CircuitBoard, History as HistoryIcon, House, LayoutGrid, LogOut, Settings, Snowflake, Zap } from 'lucide-react'
 import { Link, NavLink, Navigate, Route, Routes, useMatch, useNavigate, useParams, useSearchParams } from 'react-router'
 import { api } from './shared/api'
 import { useLiveUpdates } from './shared/live'
@@ -20,6 +20,8 @@ const HistoryPage = lazy(() => import('./features/history/HistoryPage').then(mod
 const ConfigurationSettings = lazy(() => import('./features/ConfigurationSettings').then(module => ({ default: module.ConfigurationSettings })))
 const AlertsPage = lazy(() => import('./features/alerts/AlertsPage').then(module => ({ default: module.AlertsPage })))
 const AutomationsPage = lazy(() => import('./features/alerts/AlertRules').then(module => ({ default: module.AutomationsPage })))
+// The energy report with its chart is loaded on demand.
+const EnergyReportPage = lazy(() => import('./features/report/EnergyReportPage').then(module => ({ default: module.EnergyReportPage })))
 const FirstPropertyForm = lazy(() => import('./features/PropertyManagement').then(module => ({ default: module.FirstPropertyForm })))
 
 export function App() {
@@ -108,6 +110,7 @@ const links = [
   { path: '/tuya', label: 'Smart Life / Tuya', icon: CircuitBoard },
   { path: '/devices', label: 'Devices', icon: CircuitBoard },
   { path: '/energy', label: 'Energy', icon: ChartNoAxesCombined },
+  { path: '/report', label: 'Отчет', icon: ChartColumn },
   { path: '/history', label: 'History', icon: HistoryIcon },
   { path: '/alerts', label: 'Alerts', icon: Bell },
   { path: '/automations', label: 'Automations', icon: Zap },
@@ -179,6 +182,7 @@ function PropertyView({ property, properties, email }: { property: Property; pro
           <Route path="devices" element={<Devices property={property} devices={snapshot.data?.devices} />} />
           <Route path="devices/:deviceId" element={<DevicePage property={property} />} />
           <Route path="energy" element={<Energy property={property} state={snapshot.data} pollSeconds={health.data?.pollSeconds ?? 10} />} />
+          <Route path="report" element={<Suspense fallback={<p role="status">Зареждане на отчета…</p>}><EnergyReportPage property={property} /></Suspense>} />
           <Route path="history" element={<Suspense fallback={<p role="status">Loading history…</p>}><HistoryPage property={property} /></Suspense>} />
           <Route path="alerts" element={<Suspense fallback={<p role="status">Loading alerts…</p>}><AlertsPage property={property} properties={properties} /></Suspense>} />
           <Route path="automations" element={<Suspense fallback={<p role="status">Loading automations…</p>}><AutomationsPage property={property} properties={properties} /></Suspense>} />

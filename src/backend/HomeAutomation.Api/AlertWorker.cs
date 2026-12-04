@@ -148,7 +148,7 @@ internal sealed class BrowserNotificationChannel(IHubContext<MonitoringHub> hub)
         await hub.Clients.User(message.UserId).SendAsync("browserNotification", new
         {
             message.NotificationId, message.PropertyId, message.IncidentId, message.Kind, message.Severity, message.Title, message.Body,
-            message.CreatedAt, message.Sound,
+            message.CreatedAt, message.Sound, message.Category, message.Link,
         }, ct);
         return new ChannelResult("sent");
     }

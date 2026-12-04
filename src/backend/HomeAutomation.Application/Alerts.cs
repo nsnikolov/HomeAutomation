@@ -63,9 +63,23 @@ public sealed record IncidentQuery(string? Status = null, AlertSeverity? Severit
 
 public sealed record DeliveryView(string Channel, string Status, string? Reason, DateTimeOffset UpdatedAt);
 
-public sealed record NotificationView(long Id, long PropertyId, string PropertyName, long IncidentId, NotificationKind Kind,
+/// <param name="IncidentId">Null for notifications that belong to no incident, such as the energy summaries; they carry a Link instead.</param>
+/// <param name="Category">incident, report, gridEpisode, surplusEpisode, automationEpisode or automationProblem.</param>
+public sealed record NotificationView(long Id, long PropertyId, string PropertyName, long? IncidentId, NotificationKind Kind,
     AlertSeverity Severity, string Title, string Body, DateTimeOffset CreatedAt, bool InApp, DateTimeOffset? ReadAt, string? SuppressedReason,
-    string IncidentStatus, AlertSeverity IncidentSeverity, IReadOnlyList<DeliveryView> Deliveries);
+    string? IncidentStatus, AlertSeverity? IncidentSeverity, IReadOnlyList<DeliveryView> Deliveries, string Category = NotificationCategories.Incident,
+    string? Link = null);
+
+/// <summary>What a notification is about, for routing to push and for the link it opens.</summary>
+public static class NotificationCategories
+{
+    public const string Incident = "incident";
+    public const string Report = "report";
+    public const string GridEpisode = "gridEpisode";
+    public const string SurplusEpisode = "surplusEpisode";
+    public const string AutomationEpisode = "automationEpisode";
+    public const string AutomationProblem = "automationProblem";
+}
 
 public sealed record NotificationQuery(long? PropertyId = null, long? DeviceId = null, NotificationKind? Kind = null,
     AlertSeverity? Severity = null, long? RuleId = null, DateTimeOffset? From = null, DateTimeOffset? To = null, string? IncidentStatus = null,
@@ -133,8 +147,14 @@ public interface IAlertTrigger
 }
 
 /// <summary>One notification for one recipient, as handed to a delivery channel.</summary>
-public sealed record NotificationMessage(long NotificationId, string UserId, long PropertyId, long IncidentId, NotificationKind Kind,
-    AlertSeverity Severity, string Title, string Body, DateTimeOffset CreatedAt, bool Sound);
+public sealed record NotificationMessage(long NotificationId, string UserId, long PropertyId, long? IncidentId, NotificationKind Kind,
+    AlertSeverity Severity, string Title, string Body, DateTimeOffset CreatedAt, bool Sound, string Category = NotificationCategories.Incident,
+    string? Link = null)
+{
+    /// <summary>The page the notification opens: its link, or the incident in Alerts.</summary>
+    public string Url => Link is { } link ? $"{link}{(link.Contains('?') ? '&' : '?')}notification={NotificationId}"
+        : $"/properties/{PropertyId}/alerts?incident={IncidentId}&notification={NotificationId}";
+}
 
 /// <summary>Status is sent, failed or unsupported. Sent means handed over; a later client report can record what was observed.</summary>
 public sealed record ChannelResult(string Status, string? Reason = null);

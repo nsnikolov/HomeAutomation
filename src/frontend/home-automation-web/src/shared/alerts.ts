@@ -82,9 +82,11 @@ export type IncidentList = { canAcknowledge: boolean; incidents: Incident[] }
 export type IncidentDetail = { incident: Incident; timeline: IncidentEvent[]; canAcknowledge: boolean }
 export type Delivery = { channel: string; status: string; reason: string | null; updatedAt: string }
 export type NotificationItem = {
-  id: number; propertyId: number; propertyName: string; incidentId: number; kind: NotificationKind; severity: Severity; title: string
+  id: number; propertyId: number; propertyName: string; incidentId: number | null; kind: NotificationKind; severity: Severity; title: string
   body: string; createdAt: string; inApp: boolean; readAt: string | null; suppressedReason: string | null
-  incidentStatus: 'active' | 'resolved'; incidentSeverity: Severity; deliveries: Delivery[]
+  incidentStatus: 'active' | 'resolved' | null; incidentSeverity: Severity | null; deliveries: Delivery[]
+  /** incident, report, gridEpisode, surplusEpisode, automationEpisode or automationProblem. */
+  category?: string; link?: string | null
 }
 export type NotificationPage = { items: NotificationItem[]; next: number | null }
 export type NotificationSummary = { unread: number; unreadCritical: number; unreadWarning: number; activeCritical: Incident[] }
@@ -94,8 +96,8 @@ export type NotificationPreferences = {
   events: { activated: boolean; escalated: boolean; deescalated: boolean; resolved: boolean; reminder: boolean }
 }
 export type BrowserNotification = {
-  notificationId: number; propertyId: number; incidentId: number; kind: NotificationKind; severity: Severity; title: string; body: string
-  createdAt: string; sound: boolean
+  notificationId: number; propertyId: number; incidentId: number | null; kind: NotificationKind; severity: Severity; title: string; body: string
+  createdAt: string; sound: boolean; category?: string; link?: string | null
 }
 export type IncidentFilters = { status?: string; severity?: string; ruleId?: number; deviceId?: number; from?: string; to?: string }
 export type NotificationFilters = {

@@ -10,7 +10,7 @@ namespace HomeAutomation.Infrastructure.MySql;
 /// Incidents, the notification registry and preferences. Members read their property's incidents and their own notifications;
 /// Owner, Admin and Operator acknowledge incidents. Acknowledging never stops detection or resolves an incident.
 /// </summary>
-public sealed class NotificationStore(Database database, TimeProvider clock) : INotificationCenter
+public sealed class NotificationStore(Database database, TimeProvider clock, Migrations? migrations = null) : INotificationCenter
 {
     private static readonly string[] BrowserReasons = ["permission", "unsupported", "visible", "error"];
 
@@ -84,7 +84,7 @@ public sealed class NotificationStore(Database database, TimeProvider clock) : I
     {
         await using var db = await database.OpenAsync(ct);
         var limit = Math.Clamp(query.Limit, 1, 200);
-        var rows = (await db.QueryAsync<NotificationRow>(Query(SelectNotifications + """
+        var rows = (await db.QueryAsync<NotificationRow>(Query(await SelectNotificationsAsync(migrations, ct) + """
              WHERE r.user_id = @user AND (@property IS NULL OR n.property_id = @property)
               AND (@kind IS NULL OR n.kind = @kind) AND (@severity IS NULL OR n.severity = @severity)
               AND (@from IS NULL OR n.created_at_utc >= @from) AND (@to IS NULL OR n.created_at_utc <= @to)
@@ -111,8 +111,9 @@ public sealed class NotificationStore(Database database, TimeProvider clock) : I
             """, ct, new { user, ids }))).ToLookup(row => row.NotificationId);
         return new NotificationPage(page.Select(row => new NotificationView(row.Id, row.PropertyId, row.PropertyName, row.IncidentId,
             Enum.Parse<NotificationKind>(row.Kind, true), AlertJson.Severity(row.Severity), row.Title, row.Body, Utc(row.CreatedAt), row.InApp,
-            Utc(row.ReadAt), row.SuppressedReason, row.IncidentStatus, AlertJson.Severity(row.IncidentSeverity),
-            deliveries[row.Id].Select(item => new DeliveryView(item.Channel, item.Status, item.Reason, Utc(item.UpdatedAt))).ToArray())).ToArray(),
+            Utc(row.ReadAt), row.SuppressedReason, row.IncidentStatus, row.IncidentSeverity is null ? null : AlertJson.Severity(row.IncidentSeverity),
+            deliveries[row.Id].Select(item => new DeliveryView(item.Channel, item.Status, item.Reason, Utc(item.UpdatedAt))).ToArray(), row.Category,
+            row.Link)).ToArray(),
             rows.Length > limit ? page[^1].Id : null);
     }
 
@@ -222,12 +223,17 @@ public sealed class NotificationStore(Database database, TimeProvider clock) : I
         FROM alert_incidents i JOIN properties p ON p.id = i.property_id
         """;
 
-    private const string SelectNotifications = """
+    /// <summary>The category and link columns, or their defaults before migration 030.</summary>
+    internal static async Task<string> LinkColumnsAsync(Migrations? migrations, CancellationToken ct) =>
+        migrations is null || await migrations.VerifyNotificationLinksAsync(ct) ? "n.category AS Category, n.link AS Link" : "'incident' AS Category, NULL AS Link";
+
+    private static async Task<string> SelectNotificationsAsync(Migrations? migrations, CancellationToken ct) => $"""
         SELECT n.id AS Id, n.property_id AS PropertyId, p.name AS PropertyName, n.incident_id AS IncidentId, n.kind AS Kind, n.severity AS Severity,
                n.title AS Title, n.body AS Body, n.created_at_utc AS CreatedAt, r.in_app AS InApp, r.read_at_utc AS ReadAt,
-               n.suppressed_reason AS SuppressedReason, i.status AS IncidentStatus, i.severity AS IncidentSeverity
+               n.suppressed_reason AS SuppressedReason, i.status AS IncidentStatus, i.severity AS IncidentSeverity,
+               {await LinkColumnsAsync(migrations, ct)}
         FROM notification_recipients r JOIN notifications n ON n.id = r.notification_id
-        JOIN alert_incidents i ON i.id = n.incident_id
+        LEFT JOIN alert_incidents i ON i.id = n.incident_id
         JOIN properties p ON p.id = n.property_id AND p.deleted_at_utc IS NULL
         JOIN property_memberships m ON m.property_id = n.property_id AND m.user_id = r.user_id
         """;
@@ -239,8 +245,9 @@ public sealed class NotificationStore(Database database, TimeProvider clock) : I
         DateTime LastActiveAt, DateTime? ClearedAt, string? ClearedReason);
     private sealed record EventRow(long Id, DateTime OccurredAt, DateTime? ObservedAt, string Kind, long? RuleId, int? RuleRevision,
         string? FromSeverity, string? ToSeverity, string? Detail);
-    private sealed record NotificationRow(long Id, long PropertyId, string PropertyName, long IncidentId, string Kind, string Severity, string Title,
-        string Body, DateTime CreatedAt, bool InApp, DateTime? ReadAt, string? SuppressedReason, string IncidentStatus, string IncidentSeverity);
+    private sealed record NotificationRow(long Id, long PropertyId, string PropertyName, long? IncidentId, string Kind, string Severity, string Title,
+        string Body, DateTime CreatedAt, bool InApp, DateTime? ReadAt, string? SuppressedReason, string? IncidentStatus, string? IncidentSeverity,
+        string Category, string? Link);
     private sealed record AcknowledgementRow(string Status, DateTime? AcknowledgedAt);
     private sealed record DeliveryRow(long NotificationId, string Channel, string Status, string? Reason, DateTime UpdatedAt);
 }
@@ -250,7 +257,7 @@ public sealed class NotificationStore(Database database, TimeProvider clock) : I
 /// conditional update, so concurrent dispatchers never send it twice. A channel that is not installed records the attempt as unsupported.
 /// </summary>
 public sealed class NotificationDispatcher(Database database, IEnumerable<INotificationChannel> channels, IAlertLiveNotifier live,
-    TimeProvider clock, AlertOptions options)
+    TimeProvider clock, AlertOptions options, Migrations? migrations = null)
 {
     private const int MaximumAttempts = 3;
     private readonly IReadOnlyDictionary<string, INotificationChannel> byName =
@@ -276,7 +283,8 @@ public sealed class NotificationDispatcher(Database database, IEnumerable<INotif
         var since = clock.GetUtcNow().UtcDateTime - TimeSpan.FromSeconds(options.DeliveryExpirySeconds);
         var pending = (await db.QueryAsync<PendingRow>(Query($"""
             SELECT d.id AS Id, d.attempts AS Attempts, d.channel AS Channel, d.user_id AS UserId, n.id AS NotificationId, n.property_id AS PropertyId,
-                   n.incident_id AS IncidentId, n.kind AS Kind, n.severity AS Severity, n.title AS Title, n.body AS Body, n.created_at_utc AS CreatedAt
+                   n.incident_id AS IncidentId, n.kind AS Kind, n.severity AS Severity, n.title AS Title, n.body AS Body, n.created_at_utc AS CreatedAt,
+                   {await NotificationStore.LinkColumnsAsync(migrations, ct)}
             FROM notification_deliveries d JOIN notifications n ON n.id = d.notification_id
             WHERE d.status = 'pending' AND d.attempts < {MaximumAttempts} AND d.created_at_utc >= @since
               {(notifications is null ? "" : "AND d.notification_id IN @notifications")}
@@ -299,7 +307,7 @@ public sealed class NotificationDispatcher(Database database, IEnumerable<INotif
                 var severity = AlertJson.Severity(row.Severity);
                 var message = new NotificationMessage(row.NotificationId, row.UserId, row.PropertyId, row.IncidentId,
                     Enum.Parse<NotificationKind>(row.Kind, true), severity, row.Title, row.Body, Utc(row.CreatedAt),
-                    severity == AlertSeverity.Critical && preferences[row.UserId].Critical.Sound);
+                    severity == AlertSeverity.Critical && preferences[row.UserId].Critical.Sound, row.Category, row.Link);
                 try { outcome = await channel.DeliverAsync(message, ct); }
                 catch (Exception error) when (error is not OperationCanceledException)
                 {
@@ -315,6 +323,6 @@ public sealed class NotificationDispatcher(Database database, IEnumerable<INotif
         return delivered;
     }
 
-    private sealed record PendingRow(long Id, int Attempts, string Channel, string UserId, long NotificationId, long PropertyId, long IncidentId,
-        string Kind, string Severity, string Title, string Body, DateTime CreatedAt);
+    private sealed record PendingRow(long Id, int Attempts, string Channel, string UserId, long NotificationId, long PropertyId, long? IncidentId,
+        string Kind, string Severity, string Title, string Body, DateTime CreatedAt, string Category, string? Link);
 }

@@ -108,7 +108,29 @@ public sealed class Migrations(Database database, ILogger<Migrations>? logger = 
     private const string AutomationsMigration = ".027_automations.sql";
     private const string AutomationEpisodesMigration = ".028_automation_episodes.sql";
     private const string AutomationEffectMigration = ".029_automation_effect_check.sql";
+    private const string EnergyReportMigration = ".030_energy_report.sql";
     private volatile bool automationsReady;
+    private volatile bool energyReportReady;
+    private volatile bool notificationLinksReady;
+
+    /// <summary>
+    /// The energy report needs migration 030 (daily totals, settings, notifications without an incident), 017 for history and 021 for
+    /// notifications. Until then its routes answer 503 and its worker waits; other readiness checks ignore it.
+    /// </summary>
+    public async Task<bool> VerifyEnergyReportAsync(CancellationToken ct)
+    {
+        if (energyReportReady) return true;
+        energyReportReady = await RecordedAsync([TelemetryRollupMigration, AlertsMigration, EnergyReportMigration], ct);
+        return energyReportReady;
+    }
+
+    /// <summary>Whether notifications carry a category and a link (migration 030); before it every notification is an incident's.</summary>
+    public async Task<bool> VerifyNotificationLinksAsync(CancellationToken ct)
+    {
+        if (notificationLinksReady) return true;
+        notificationLinksReady = await RecordedAsync([EnergyReportMigration], ct);
+        return notificationLinksReady;
+    }
 
     /// <summary>
     /// Automation rules need migrations 027, 028 (episodes) and 029 (effect checks, windows), and 021 for incident triggers and failure incidents. Until both are recorded the automation
@@ -231,6 +253,7 @@ public sealed class Migrations(Database database, ILogger<Migrations>? logger = 
                 !name.EndsWith(AutomationsMigration, StringComparison.Ordinal) &&
                 !name.EndsWith(AutomationEpisodesMigration, StringComparison.Ordinal) &&
                 !name.EndsWith(AutomationEffectMigration, StringComparison.Ordinal) &&
+                !name.EndsWith(EnergyReportMigration, StringComparison.Ordinal) &&
                 !ConfigurationMigrations.Contains(name, StringComparer.Ordinal) &&
                 (includeTuya || !name.EndsWith(".005_tuya_cloud.sql", StringComparison.Ordinal)) &&
                 (includeDashboard || !name.EndsWith(".011_monitoring_dashboard.sql", StringComparison.Ordinal)) &&

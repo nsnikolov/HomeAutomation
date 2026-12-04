@@ -202,7 +202,7 @@ function History({ property, properties }: { property: Property; properties: Pro
       <div><Link className="notification-title" to={notificationLink(item)} onClick={() => void reads.markOne(item)}>{item.title}</Link> <Badge className="tone-neutral">{kindLabel[item.kind] ?? humanize(item.kind)}</Badge>
         {!item.readAt && <Badge className="tone-warn">Unread</Badge>}
         <p>{item.body}</p>
-        <small className="muted">{item.propertyName} · {formatDateTime(item.createdAt, property.timeZone)} · incident {item.incidentStatus}
+        <small className="muted">{item.propertyName} · {formatDateTime(item.createdAt, property.timeZone)}{item.incidentStatus ? ` · incident ${item.incidentStatus}` : ' · отчет'}
           {item.suppressedReason ? ` · not delivered (${item.suppressedReason === 'rateLimited' ? 'rate limited' : 'suppressed by rule policy'})` : ''}
           {!item.inApp && !item.suppressedReason ? ' · not shown in the app by your settings' : ''}
           {item.deliveries.map(delivery => ` · ${humanize(delivery.channel)} ${humanize(delivery.status).toLowerCase()}`).join('')}</small>

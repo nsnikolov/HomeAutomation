@@ -805,3 +805,20 @@ h3 { font-size: .98rem; font-weight: 650; }
 .automation-episode { margin-bottom: 12px; }
 .automation-episode h3 { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 4px; }
 .automation-step { margin-bottom: 12px; }
+
+/* Energy report. */
+.report-toolbar { align-items: end; }
+.report-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; margin: 12px 0; }
+.report-tile { display: flex; gap: 12px; align-items: flex-start; padding: 14px; }
+.report-tile-label { margin: 0; font-size: 13px; color: #5c6670; }
+.report-tile-value { margin: 2px 0; font-size: 22px; font-weight: 700; color: #1d2733; }
+.report-tile-detail { margin: 0; font-size: 12px; }
+.report-tile-marks { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 0; }
+.report-chart, .report-devices, .report-settings { margin: 12px 0; }
+.report-chart-plot { width: 100%; min-height: 260px; }
+.report-computed { font-size: 12px; }
+.automation-effect { border: 1px solid #e5eaf0; border-radius: 8px; padding: 8px 12px; }
+.automation-watches { margin: 6px 0; padding-left: 18px; }
+.automation-watches .inline-field { display: inline-flex; align-items: center; gap: 4px; }
+.automation-watches .inline-field input { width: 70px; }
+.automation-stats { margin: 4px 0 0; font-size: 12px; }

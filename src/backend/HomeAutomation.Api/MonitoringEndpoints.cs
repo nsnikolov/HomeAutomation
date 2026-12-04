@@ -72,6 +72,7 @@ internal static class MonitoringEndpoints
         property.MapPropertyManagement();
         property.MapAlerts();
         property.MapAutomations();
+        property.MapEnergyReport();
         api.MapPropertyAdministration();
         api.MapNotifications();
     }

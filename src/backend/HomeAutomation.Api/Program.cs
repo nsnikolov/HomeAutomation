@@ -332,6 +332,8 @@ builder.Services.AddSingleton<PollProgress>();
 builder.Services.AddHostedService<TelemetryWorker>();
 builder.Services.AddTelemetryHistory();
 builder.Services.AddDeviceEnergyDays();
+builder.Services.AddEnergyReports();
+builder.Services.AddSingleton<IEnergyReportSchema, EnergyReportSchema>();
 builder.Services.AddHealthChecks()
     .AddCheck<DatabaseReadiness>("database", tags: ["ready"], timeout: TimeSpan.FromSeconds(6));
 

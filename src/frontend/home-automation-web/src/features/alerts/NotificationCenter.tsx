@@ -18,8 +18,9 @@ export function useNotificationSummary() {
 }
 
 /** The incident a notification belongs to; `notification` lets the Alerts page mark exactly that one read when opened directly. */
-export const notificationLink = (item: Pick<NotificationItem, 'id' | 'propertyId' | 'incidentId'>, withId = false) =>
-  `/properties/${item.propertyId}/alerts?incident=${item.incidentId}${withId ? `&notification=${item.id}` : ''}`
+export const notificationLink = (item: Pick<NotificationItem, 'id' | 'propertyId' | 'incidentId' | 'link'>, withId = false) =>
+  item.link ? `${item.link}${withId ? `${item.link.includes('?') ? '&' : '?'}notification=${item.id}` : ''}`
+    : `/properties/${item.propertyId}/alerts?incident=${item.incidentId}${withId ? `&notification=${item.id}` : ''}`
 
 // Requests in flight in this tab, so a double click, the bell and the Alerts page never send the same read twice.
 const pendingReads = new Set<number>()
@@ -161,7 +162,7 @@ export function useBrowserNotifications() {
         })
         shown.onclick = () => {
           window.focus()
-          window.location.assign(notificationLink({ id: message.notificationId, propertyId: message.propertyId, incidentId: message.incidentId }, true))
+          window.location.assign(notificationLink({ id: message.notificationId, propertyId: message.propertyId, incidentId: message.incidentId, link: message.link }, true))
         }
         report('shown')
       } catch {
