@@ -797,3 +797,11 @@ h3 { font-size: .98rem; font-weight: 650; }
 .badge.tone-ok { background: #e3f5eb; color: #08644d; }
 .badge.tone-info { background: #e8f1fb; color: #1d4f8a; }
 .badge.tone-alarm { background: #fdecec; color: #a3221c; }
+
+/* Automation episodes: banner and history. */
+.automation-episodes { display: grid; gap: 6px; margin: 0 0 14px; }
+.automation-episode-banner { margin: 0; padding: 10px 12px; border-radius: 8px; border: 1px solid #e7cf8a; background: #fff8e1; font-weight: 600; }
+.automation-episode-history { margin-top: 18px; }
+.automation-episode { margin-bottom: 12px; }
+.automation-episode h3 { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 4px; }
+.automation-step { margin-bottom: 12px; }

@@ -5,7 +5,8 @@ import type { ConditionEvidence, RuleGroup, RulePhase, Truth } from './alerts'
 export type AutomationMode = 'simulate' | 'live'
 export type AutomationTriggerKind = 'condition' | 'incident' | 'schedule'
 export type IncidentEdge = 'opened' | 'resolved'
-export type AutomationResult = 'wouldRun' | 'sent' | 'confirmed' | 'failed' | 'skipped'
+export type AutomationResult = 'wouldRun' | 'wouldRestore' | 'sent' | 'confirmed' | 'failed' | 'skipped'
+export type RestoreMode = 'restorePrevious' | 'none' | 'setSpecific'
 export type Operation = 'power' | 'mode' | 'target' | 'fan'
 export type Weekday = 'monday' | 'tuesday' | 'wednesday' | 'thursday' | 'friday' | 'saturday' | 'sunday'
 
@@ -14,10 +15,16 @@ export type AutomationTrigger = {
   kind: AutomationTriggerKind; condition?: RuleGroup | null; holdSeconds?: number; recoverySeconds?: number
   incidentFamily?: string | null; incidentEdge?: IncidentEdge | null; schedule?: AutomationSchedule | null
 }
-export type AutomationAction = { deviceId: number; operation: Operation; value: string }
+export type AutomationAction = {
+  deviceId: number; operation: Operation; value: string; restore?: RestoreMode; restoreValue?: string | null; relative?: boolean
+}
+export type AutomationStep = { name: string; enabled: boolean; condition: RuleGroup; holdSeconds: number; actions: AutomationAction[] }
+export type EpisodeNotifications = { onStart: boolean; onEnd: boolean; onProblem: boolean }
 export type AutomationRuleInput = {
   name: string; description?: string | null; enabled: boolean; mode: AutomationMode; trigger: AutomationTrigger; actions: AutomationAction[]
   cooldownMinutes: number; maxRunsPerHour: number; priority: number; templateCode?: string | null; expectedRevision?: number | null
+  endTrigger?: AutomationTrigger | null; steps?: AutomationStep[] | null; restoreStepSeconds?: number; notifications?: EpisodeNotifications | null
+  recoveryLabel?: string | null
 }
 export type AutomationRuleView = Omit<AutomationRuleInput, 'expectedRevision'> & {
   id: number; propertyId: number; effectiveMode: AutomationMode; revision: number; createdAt: string; updatedAt: string
@@ -27,7 +34,18 @@ export type AutomationRuleView = Omit<AutomationRuleInput, 'expectedRevision'> &
 export type AutomationSettings = { live: boolean; stopped: boolean; stoppedAt: string | null; manualHoldMinutes: number }
 export type AutomationOverview = {
   canManage: boolean; isOwner: boolean; settings: AutomationSettings; rules: AutomationRuleView[]
-  incidentFamilies: { key: string; label: string }[]
+  incidentFamilies: { key: string; label: string }[]; episodes?: AutomationEpisode[] | null
+}
+export type SnapshotStatus = 'applied' | 'restoring' | 'retry' | 'restored' | 'would_restore' | 'kept' | 'not_restored' | 'failed'
+export type EpisodeEntry = {
+  deviceId: number; deviceName: string; operation: Operation; stage: number; before: string | null; applied: string; appliedAt: string
+  restore: RestoreMode; restoreValue: string | null; status: SnapshotStatus; reason: string | null; attempts: number; restoredValue: string | null
+  restoredAt: string | null
+}
+export type AutomationEpisode = {
+  id: number; ruleId: number; ruleName: string; mode: AutomationMode; status: 'active' | 'restoring' | 'closed'; startedAt: string
+  endDetectedAt: string | null; closedAt: string | null; closeReason: string | null; interruptions: number; recoveryLabel: string | null
+  endHoldSeconds: number; entries: EpisodeEntry[]
 }
 export type AutomationCapability = { operation: Operation; values: string[]; range: { min: number; max: number; step: number } | null }
 export type AutomationTarget = {
@@ -41,7 +59,7 @@ export type AutomationRun = {
   id: number; ruleId: number; ruleName: string; fireId: string; occurredAt: string; triggerKind: AutomationTriggerKind
   trigger: { summary: string; evidence?: ConditionEvidence[] | null; at?: string | null; incidentId?: number | null } | null
   actionIndex: number; deviceId: number; deviceName: string; operation: Operation; value: string; mode: AutomationMode
-  result: AutomationResult; reason: string | null; reasonDetail: string | null; resolvedAt: string | null
+  result: AutomationResult; reason: string | null; reasonDetail: string | null; resolvedAt: string | null; episodeId?: number | null; phase?: string
 }
 export type RunFilters = { ruleId?: number; deviceId?: number; result?: string }
 
@@ -74,7 +92,9 @@ async function send<T>(path: string, method: 'POST' | 'PUT' | 'DELETE', body?: o
 }
 
 const base = (property: number) => `/properties/${property}/automations`
-const resultParam: Record<string, string> = { wouldRun: 'would_run', sent: 'sent', confirmed: 'confirmed', failed: 'failed', skipped: 'skipped' }
+const resultParam: Record<string, string> = {
+  wouldRun: 'would_run', wouldRestore: 'would_restore', sent: 'sent', confirmed: 'confirmed', failed: 'failed', skipped: 'skipped',
+}
 
 export const automationsApi = {
   overview: (property: number, signal?: AbortSignal) => call<AutomationOverview>(base(property), { signal }),
@@ -87,6 +107,8 @@ export const automationsApi = {
     const query = params.toString()
     return call<AutomationRun[]>(`${base(property)}/runs${query ? `?${query}` : ''}`, { signal })
   },
+  episodes: (property: number, signal?: AbortSignal) => call<AutomationEpisode[]>(`${base(property)}/episodes?limit=10`, { signal }),
+  templates: (property: number, signal?: AbortSignal) => call<AutomationRuleInput[]>(`${base(property)}/templates`, { signal }),
   create: (property: number, input: AutomationRuleInput) => send<{ id: number }>(base(property), 'POST', input),
   update: (property: number, rule: number, input: AutomationRuleInput) => send<void>(`${base(property)}/${rule}`, 'PUT', input),
   setEnabled: (property: number, rule: number, enabled: boolean, expectedRevision: number) =>
@@ -108,8 +130,18 @@ export const automationKeys = {
 export const operationLabels: Record<Operation, string> = { power: 'Захранване', mode: 'Режим', target: 'Целева температура', fan: 'Вентилатор' }
 
 export const resultLabels: Record<AutomationResult, string> = {
-  wouldRun: 'Щеше да се изпълни', sent: 'Изпратено', confirmed: 'Потвърдено', failed: 'Неуспешно', skipped: 'Пропуснато',
+  wouldRun: 'Щеше да се изпълни', wouldRestore: 'Щеше да се върне', sent: 'Изпратено', confirmed: 'Потвърдено', failed: 'Неуспешно',
+  skipped: 'Пропуснато',
 }
+
+export const restoreLabels: Record<RestoreMode, string> = { restorePrevious: 'Върни предишното', none: 'Не връщай', setSpecific: 'Задай конкретно' }
+
+export const snapshotLabels: Record<SnapshotStatus, string> = {
+  applied: 'Чака връщане', restoring: 'Връща се', retry: 'Нов опит', restored: 'Върнато', would_restore: 'Щеше да се върне', kept: 'Оставено',
+  not_restored: 'Не е върнато', failed: 'Неуспешно връщане',
+}
+
+export const phaseLabels: Record<string, string> = { single: '', start: 'Начало', step: 'Стъпка', reapply: 'Повторно', restore: 'Връщане' }
 
 /** Readable reasons for skipped and failed actions; unknown codes are shown as they are. */
 export const reasonLabels: Record<string, string> = {
@@ -132,6 +164,11 @@ export const reasonLabels: Record<string, string> = {
   duplicate: 'Същото действие от правило с по-висок приоритет',
   dispatchFailed: 'Командата не беше приета',
   notConfirmed: 'Състоянието не се смени след командата',
+  manualChange: 'Устройството е променено ръчно по време на епизода',
+  noSnapshot: 'Няма запазено предишно състояние',
+  restoreNone: 'Настроено да не се връща',
+  restoreFailed: 'Не беше върнато след 3 опита',
+  noBaseline: 'Няма текуща цел, от която да се изчисли',
 }
 
 export const weekdays: { value: Weekday; label: string }[] = [
@@ -142,7 +179,8 @@ export const weekdays: { value: Weekday; label: string }[] = [
 export function actionText(action: AutomationAction, devices: Map<number, string>) {
   const device = devices.get(action.deviceId) ?? `Устройство ${action.deviceId}`
   if (action.operation === 'power') return `${device}: ${action.value === 'on' ? 'включи' : 'изключи'}`
-  if (action.operation === 'target') return `${device}: цел ${action.value} °C`
+  if (action.operation === 'target') return action.relative ? `${device}: цел ${action.value.startsWith('-') ? '−' + action.value.slice(1) : '+' + action.value} °C`
+    : `${device}: цел ${action.value} °C`
   return `${device}: ${operationLabels[action.operation].toLowerCase()} ${action.value}`
 }
 

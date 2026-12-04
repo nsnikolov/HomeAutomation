@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { alertsApi, groupText, signalIndex } from '../../shared/alerts'
 import {
@@ -12,6 +13,10 @@ import type { Property } from '../../shared/types'
 import { Badge, Button, Card } from '../../shared/ui'
 import { AutomationEditor, emptyAutomation } from './AutomationEditor'
 import { RunHistory } from './RunHistory'
+import { EpisodeBanner, EpisodeHistory } from './Episodes'
+
+/** The search parameter the alert templates use to open the grid outage automation template here. */
+export const automationTemplateParam = 'automationTemplate'
 
 type Editing = { input: AutomationRuleInput; ruleId?: number; revision?: number } | null
 
@@ -62,6 +67,18 @@ export function AutomationsSection({ property }: { property: Property }) {
     retry: false, enabled: overview.isSuccess })
   const catalog = useQuery({ queryKey: ['property', property.id, 'alerts', 'catalog'], queryFn: ({ signal }) => alertsApi.catalog(property.id, signal),
     retry: false, enabled: overview.isSuccess })
+  const templates = useQuery({ queryKey: [...automationKeys.all(property.id), 'templates'], queryFn: ({ signal }) => automationsApi.templates(property.id, signal),
+    retry: false, enabled: overview.isSuccess && !!overview.data?.canManage })
+  const [params, setParams] = useSearchParams()
+  const requested = params.get(automationTemplateParam)
+  // “Отпадане на мрежата” from the alert templates opens here as a draft; nothing is saved until the user saves it.
+  useEffect(() => {
+    if (!requested || !templates.data || !devices.data || !catalog.data) return
+    const draft = templates.data[0]
+    if (draft) setEditing({ input: draft })
+    else setNotice('Шаблонът „Отпадане на мрежата“ иска инвертори с AC вход и поне един бойлер, печка или климатик.')
+    setParams(current => { const next = new URLSearchParams(current); next.delete(automationTemplateParam); return next }, { replace: true })
+  }, [requested, templates.data, devices.data, catalog.data, setParams])
   const labels = useMemo(() => signalIndex(catalog.data ?? []).labels, [catalog.data])
   const names = useMemo(() => new Map((devices.data ?? []).map(device => [device.deviceId, device.name])), [devices.data])
   const families = useMemo(() => new Map((overview.data?.incidentFamilies ?? []).map(family => [family.key, family.label])), [overview.data])
@@ -88,11 +105,15 @@ export function AutomationsSection({ property }: { property: Property }) {
 
   return <section aria-label="Автоматизации" className="automations">
     <AutomationStatus property={property} overview={data} />
+    <EpisodeBanner property={property} episodes={data.episodes ?? []} />
     <div className="filters">
       <h2>Правила</h2>
       {data.canManage && <>
         <Button disabled={!devices.data || !catalog.data} onClick={() => { setNotice(''); setEditing({ input: emptyAutomation() }) }}>Нова автоматизация</Button>
         <Button variant="outline" disabled={examples.isPending} onClick={() => examples.mutate()}>Създай примерите</Button>
+        <Button variant="outline" disabled={!templates.data?.length || !devices.data || !catalog.data}
+          title={templates.data && templates.data.length === 0 ? 'Нужни са инвертори с AC вход и поне един бойлер, печка или климатик.' : undefined}
+          onClick={() => { setNotice(''); setEditing({ input: templates.data![0]! }) }}>Шаблон: Отпадане на мрежата</Button>
       </>}
     </div>
     {notice && <p role="status" className="notice">{notice}</p>}
@@ -109,7 +130,10 @@ export function AutomationsSection({ property }: { property: Property }) {
               disabled={toggle.isPending} onClick={() => toggle.mutate(rule)}>{rule.enabled ? 'Вкл.' : 'Изкл.'}</button>
             : rule.enabled ? 'Вкл.' : 'Изкл.'}</td>
           <td><Badge className={rule.effectiveMode === 'live' ? 'tone-ok' : 'tone-neutral'}>{rule.effectiveMode === 'live' ? 'Изпълнение' : 'Симулация'}</Badge></td>
-          <td className="rule-summary-cell">{triggerText(rule.trigger, families, group => groupText(group, labels))}</td>
+          <td className="rule-summary-cell">{rule.endTrigger
+            ? <>Начало: {triggerText(rule.trigger, families, group => groupText(group, labels))}<br />
+              Край: {triggerText(rule.endTrigger, families, group => groupText(group, labels))}</>
+            : triggerText(rule.trigger, families, group => groupText(group, labels))}</td>
           <td><ul className="automation-actions">{rule.actions.map((action, index) => <li key={index}>{actionText(action, names)}</li>)}</ul></td>
           <td>{rule.status.lastFiredAt ? formatDateTime(rule.status.lastFiredAt, property.timeZone) : 'Никога'}</td>
           <td>{data.canManage && <ActionMenu label={`Действия за ${rule.name}`} items={[
@@ -119,6 +143,7 @@ export function AutomationsSection({ property }: { property: Property }) {
         </tr>)}</tbody>
       </table></div>}
 
+    <EpisodeHistory property={property} />
     <RunHistory property={property} rules={data.rules} devices={devices.data ?? []} />
 
     <ConfirmDialog open={deleting !== null} title={`Да изтрия ли „${deleting?.name ?? ''}“?`} confirmLabel="Изтрий" destructive

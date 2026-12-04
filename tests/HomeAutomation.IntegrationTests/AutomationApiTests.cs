@@ -39,6 +39,10 @@ public sealed class AutomationApiTests(ApiTests.Host host) : IClassFixture<ApiTe
         Assert.Equal(HttpStatusCode.OK, (await viewer.GetAsync("/api/v1/properties/1/automations/runs?result=would_run&ruleId=3")).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await viewer.GetAsync("/api/v1/properties/1/automations/runs?result=done")).StatusCode);
         Assert.Contains("query:WouldRun:3", FakeAutomations.Calls);
+        var episodes = await viewer.GetStringAsync("/api/v1/properties/1/automations/episodes?ruleId=3&limit=5");
+        Assert.Contains("episodes:3:5", FakeAutomations.Calls);
+        Assert.Contains("\"restore\":\"restorePrevious\"", episodes);
+        Assert.Equal(HttpStatusCode.OK, (await viewer.GetAsync("/api/v1/properties/1/automations/templates")).StatusCode);
         using var pending = Client("viewer", ready: false);
         using var unavailable = await pending.GetAsync("/api/v1/properties/1/automations");
         Assert.Equal(HttpStatusCode.ServiceUnavailable, unavailable.StatusCode);
@@ -104,6 +108,16 @@ public sealed class AutomationApiTests(ApiTests.Host host) : IClassFixture<ApiTe
             Calls.Add($"query:{query.Result}:{query.RuleId}");
             return Task.FromResult<IReadOnlyList<AutomationRunView>?>([]);
         }
+        public Task<IReadOnlyList<AutomationEpisodeView>?> EpisodesAsync(string user, long property, long? rule, int limit, CancellationToken ct)
+        {
+            Calls.Add($"episodes:{rule}:{limit}");
+            return Task.FromResult<IReadOnlyList<AutomationEpisodeView>?>([new AutomationEpisodeView(5, 3, "Отпадане на мрежата", AutomationMode.Simulate,
+                "active", DateTimeOffset.UnixEpoch, null, null, null, 0, "стабилна мрежа", 300,
+                [new AutomationEpisodeEntry(7, "Boiler", "power", 0, "on", "off", DateTimeOffset.UnixEpoch, RestoreMode.RestorePrevious, null, "applied",
+                    null, 0, null, null)])]);
+        }
+        public Task<IReadOnlyList<AutomationRuleInput>?> TemplatesAsync(string user, long property, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<AutomationRuleInput>?>([]);
         public Task<ManagementResult> CreateAsync(string user, long property, AutomationRuleInput input, CancellationToken ct)
         {
             if (input.Name == "forbidden") return Task.FromResult(ManagementResult.Fail(ManagementStatus.Forbidden, "Only managers."));

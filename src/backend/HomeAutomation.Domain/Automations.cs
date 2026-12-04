@@ -9,7 +9,10 @@ public enum IncidentEdge { Opened, Resolved }
 
 public enum AutomationMode { Simulate, Live }
 
-public enum AutomationResult { WouldRun, Sent, Confirmed, Failed, Skipped }
+public enum AutomationResult { WouldRun, Sent, Confirmed, Failed, Skipped, WouldRestore }
+
+/// <summary>What an episode does with an action's change when it ends: restore the snapshot, keep the change, or set a given value.</summary>
+public enum RestoreMode { RestorePrevious, None, SetSpecific }
 
 /// <summary>A local time of day (HH:mm) on chosen days of the week, in the property's time zone.</summary>
 public sealed record AutomationSchedule(string Time, IReadOnlyList<DayOfWeek> Days);
@@ -21,8 +24,19 @@ public sealed record AutomationSchedule(string Time, IReadOnlyList<DayOfWeek> Da
 public sealed record AutomationTrigger(AutomationTriggerKind Kind, RuleGroup? Condition = null, int HoldSeconds = 0, int RecoverySeconds = 0,
     string? IncidentFamily = null, IncidentEdge? IncidentEdge = null, AutomationSchedule? Schedule = null);
 
-/// <summary>Operation is power (on/off), mode, target or fan (auto, quiet or a fixed speed). Value is its text form.</summary>
-public sealed record AutomationAction(long DeviceId, string Operation, string Value);
+/// <summary>
+/// Operation is power (on/off), mode, target or fan (auto, quiet or a fixed speed). Value is its text form. A relative target adds Value
+/// (for example -2) to the target before the episode. Restore applies only to episode rules (with an end trigger): RestorePrevious returns
+/// the snapshot, None keeps the change, SetSpecific sets RestoreValue for the same operation.
+/// </summary>
+public sealed record AutomationAction(long DeviceId, string Operation, string Value, RestoreMode Restore = RestoreMode.RestorePrevious,
+    string? RestoreValue = null, bool Relative = false);
+
+/// <summary>An extra stage of an episode with its own condition, for example battery below 50%. It fires at most once per episode.</summary>
+public sealed record AutomationStep(string Name, bool Enabled, RuleGroup Condition, int HoldSeconds, IReadOnlyList<AutomationAction> Actions);
+
+/// <summary>Which episode events notify property members.</summary>
+public sealed record EpisodeNotifications(bool OnStart = true, bool OnEnd = true, bool OnProblem = true);
 
 public sealed record AutomationRange(decimal Min, decimal Max, decimal Step)
 {
@@ -44,7 +58,13 @@ public sealed record AutomationTarget(long DeviceId, string Name, string Provide
 
 public static class AutomationLimits
 {
-    public const int MaxActions = 6;
+    public const int MaxActions = 12;
+    public const int MaxSteps = 4;
+    public const int MaxRestoreAttempts = 3;
+    public const int DefaultRestoreStepSeconds = 45;
+    public const int MaxRelativeTarget = 10;
+    /// <summary>The wait before retrying a device that could not be restored.</summary>
+    public static readonly TimeSpan RestoreRetry = TimeSpan.FromSeconds(60);
     public const int MaxCooldownMinutes = 24 * 60;
     public const int MaxRunsPerHour = 60;
     public const int MaxPriority = 100;
@@ -88,6 +108,11 @@ public static class AutomationSkip
     public const string Duplicate = "duplicate";
     public const string DispatchFailed = "dispatchFailed";
     public const string NotConfirmed = "notConfirmed";
+    public const string ManualChange = "manualChange";
+    public const string NoSnapshot = "noSnapshot";
+    public const string RestoreNone = "restoreNone";
+    public const string RestoreFailed = "restoreFailed";
+    public const string NoBaseline = "noBaseline";
 }
 
 public static class AutomationRules
@@ -146,11 +171,87 @@ public static class AutomationRules
                     errors.Add("A power action switches on or off.");
                 else if (action.Operation == AutomationOperations.Target && ParseNumber(action.Value) is null)
                     errors.Add("A target needs a number.");
+                if (action.Relative && (action.Operation != AutomationOperations.Target || ParseNumber(action.Value) is not { } delta ||
+                        delta == 0 || Math.Abs(delta) > AutomationLimits.MaxRelativeTarget))
+                    errors.Add("A relative change applies to the target only, between -10 and 10 degrees.");
+                if (!Enum.IsDefined(action.Restore)) errors.Add("Choose what happens to the action when the episode ends.");
+                else if (action.Restore == RestoreMode.SetSpecific)
+                {
+                    if (string.IsNullOrWhiteSpace(action.RestoreValue) || action.RestoreValue.Length > 32 ||
+                        action.Operation == AutomationOperations.Power && action.RestoreValue is not ("on" or "off") ||
+                        action.Operation == AutomationOperations.Target && ParseNumber(action.RestoreValue) is null)
+                        errors.Add("A specific restore needs a valid value for the same operation.");
+                }
+                else if (action.RestoreValue is not null) errors.Add("Only a specific restore takes a value.");
             }
             if (actions.Where(action => action is not null).GroupBy(action => (action.DeviceId, action.Operation)).Any(group => group.Count() > 1))
                 errors.Add("A rule sets each operation of a device at most once.");
         }
         return errors;
+    }
+
+    /// <summary>
+    /// The episode part of a rule: an end trigger (required for steps and restores), optional steps and the pause between restored devices.
+    /// </summary>
+    public static IReadOnlyList<string> ValidateEpisode(AutomationTrigger? end, IReadOnlyList<AutomationStep>? steps, int restoreStepSeconds,
+        int baseActions)
+    {
+        var errors = new List<string>();
+        if (end is null)
+        {
+            if (steps is { Count: > 0 }) errors.Add("Steps need an end trigger, which ends the episode and restores the devices.");
+            return errors;
+        }
+        foreach (var error in Validate(end, [new AutomationAction(1, AutomationOperations.Power, "off")]))
+            errors.Add("End trigger: " + error);
+        if (restoreStepSeconds is < 5 or > 600) errors.Add("The pause between restored devices is between 5 seconds and 10 minutes.");
+        if (steps is null) return errors;
+        if (steps.Count > AutomationLimits.MaxSteps) errors.Add($"An episode can have at most {AutomationLimits.MaxSteps} steps.");
+        var total = baseActions;
+        foreach (var (step, index) in steps.Select((step, index) => (step, index + 1)))
+        {
+            if (step is null) { errors.Add("Each step needs a condition."); continue; }
+            var label = string.IsNullOrWhiteSpace(step.Name) ? $"Step {index}" : step.Name.Trim();
+            if (step.Name?.Length > 60) errors.Add($"{label}: the name can have at most 60 characters.");
+            if (step.Condition is null) errors.Add($"{label} needs a condition.");
+            else errors.AddRange(AlertSignals.Validate(step.Condition).Select(error => $"{label}: {error}"));
+            if (step.HoldSeconds is < 0 or > AutomationLimits.MaxHoldSeconds) errors.Add($"{label}: the hold period is between 0 and 24 hours.");
+            var actions = step.Actions ?? [];
+            if (step.Enabled && actions.Count == 0) errors.Add($"{label} needs at least one action before it can be enabled.");
+            if (actions.Count > 0)
+                errors.AddRange(Validate(new AutomationTrigger(AutomationTriggerKind.Schedule, Schedule: new("00:00", [DayOfWeek.Monday])), actions)
+                    .Select(error => $"{label}: {error}"));
+            total += actions.Count;
+        }
+        if (total > 3 * AutomationLimits.MaxActions) errors.Add($"An episode can have at most {3 * AutomationLimits.MaxActions} actions in all.");
+        return errors;
+    }
+
+    /// <summary>The device's current value for an operation, in the text form actions use.</summary>
+    public static string? StateValue(AutomationDeviceState state, string operation) => operation switch
+    {
+        AutomationOperations.Power => state.Power,
+        AutomationOperations.Mode => state.Mode,
+        AutomationOperations.Target => state.Target?.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture),
+        AutomationOperations.Fan => state.Fan,
+        _ => null,
+    };
+
+    /// <summary>
+    /// The absolute action to send. A relative target adds its delta to <paramref name="baseline"/> (the episode's snapshot) or, without one,
+    /// to the current target, rounded to the device's step and kept inside its range. Null with a skip reason when it cannot be resolved.
+    /// </summary>
+    public static (AutomationAction? Action, string? Skip) Resolve(AutomationTarget target, AutomationAction action, string? baseline = null)
+    {
+        if (!action.Relative) return (action, null);
+        var basis = ParseNumber(baseline) ?? target.State.Target;
+        if (basis is not { } current || ParseNumber(action.Value) is not { } delta) return (null, AutomationSkip.NoBaseline);
+        var range = target.Capabilities.FirstOrDefault(item => item.Operation == AutomationOperations.Target)?.Range;
+        if (range is null) return (null, AutomationSkip.UnsupportedOperation);
+        var value = current + delta;
+        value = range.Min + Math.Round((value - range.Min) / range.Step, MidpointRounding.AwayFromZero) * range.Step;
+        value = Math.Clamp(value, range.Min, range.Max);
+        return (action with { Value = value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture), Relative = false }, null);
     }
 
     /// <summary>A correlation family such as grid.outage, or rule:N for an alert rule without a family. automation.* is reserved.</summary>
@@ -165,6 +266,8 @@ public static class AutomationRules
     {
         var capability = target.Capabilities.FirstOrDefault(item => item.Operation == action.Operation);
         if (capability is null) return $"{target.Name} does not support {action.Operation}.";
+        // A relative target is checked against the range when it is resolved; here only that the device has a target range.
+        if (action.Relative) return capability.Range is null ? $"{target.Name} has no adjustable target." : null;
         if (capability.Values.Contains(action.Value, StringComparer.Ordinal)) return null;
         if (capability.Range is { } range && ParseNumber(action.Value) is { } number && range.Allows(number)) return null;
         return capability.Range is { } allowed

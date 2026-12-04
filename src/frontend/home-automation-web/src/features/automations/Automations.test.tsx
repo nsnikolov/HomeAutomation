@@ -1,11 +1,13 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { MemoryRouter } from 'react-router'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { alertsApi, type SignalCatalogEntry } from '../../shared/alerts'
 import { ActionMenu } from '../../shared/ActionMenu'
 import {
-  automationsApi, type AutomationOverview, type AutomationRuleView, type AutomationRun, type AutomationTarget,
+  automationsApi, type AutomationEpisode, type AutomationOverview, type AutomationRuleInput, type AutomationRuleView, type AutomationRun,
+  type AutomationTarget,
 } from '../../shared/automations'
 import { AutomationEditor, emptyAutomation, validateAutomation } from './AutomationEditor'
 import { AutomationsSection } from './AutomationsSection'
@@ -46,11 +48,15 @@ const run = (patch: Partial<AutomationRun>): AutomationRun => ({
   operation: 'power', value: 'off', mode: 'simulate', result: 'wouldRun', reason: null, reasonDetail: null, resolvedAt: '2026-12-01T10:05:00Z', ...patch,
 })
 
-function show(node: ReactNode) {
+function show(node: ReactNode, path = '/properties/1/automations') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<QueryClientProvider client={client}>{node}</QueryClientProvider>)
+  return render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[path]}>{node}</MemoryRouter></QueryClientProvider>)
 }
 
+beforeEach(() => {
+  vi.spyOn(automationsApi, 'episodes').mockResolvedValue([])
+  vi.spyOn(automationsApi, 'templates').mockResolvedValue([])
+})
 afterEach(() => vi.restoreAllMocks())
 
 it('shows the simulation status, rules with their trigger and actions, and stops everything after confirmation', async () => {
@@ -216,4 +222,120 @@ it('turns live execution on only for an Owner and only after confirming the cons
   show(<AutomationSettings property={property} />)
   expect(await screen.findByRole('switch', { name: /Реално изпълнение/ })).toBeDisabled()
   expect(screen.getByText(/Само Owner/)).toBeInTheDocument()
+})
+
+const climate = target({ deviceId: 20, name: 'Bedroom AC', provider: 'daikin', kind: 'AirConditioner', publicId: 'dk',
+  capabilities: [{ operation: 'power', values: ['on', 'off'], range: null }, { operation: 'fan', values: ['auto', 'quiet'], range: { min: 1, max: 5, step: 1 } },
+    { operation: 'target', values: [], range: { min: 16, max: 30, step: 0.5 } }] })
+const voltage: SignalCatalogEntry = {
+  key: 'm:d1:ac:gridVoltage', label: 'Growatt master · AC input voltage', signal: { kind: 'measurement', deviceId: 1, endpointKey: 'ac', metric: 'gridVoltage' },
+  deviceId: 1, deviceName: 'Growatt master', endpointName: null, provider: 'growatt', valueType: 'number', unit: 'V',
+  operators: ['lessThan', 'lessThanOrEqual', 'greaterThan', 'greaterThanOrEqual', 'equals', 'notEquals'], states: [], samplingSeconds: 300,
+  suggestedFreshnessSeconds: 900, number: 230, flag: null, text: null, observedAt: '2026-12-04T20:00:00Z',
+}
+const gridCondition = (operator: 'lessThanOrEqual' | 'greaterThan', number: number) => ({ operator: 'and' as const, children: [{ condition: {
+  id: 'c1', signals: [voltage.signal], aggregation: 'single' as const, operator, number, unit: 'V', freshnessSeconds: 900 } }] })
+const template: AutomationRuleInput = {
+  name: 'Отпадане на мрежата', enabled: false, mode: 'simulate', templateCode: 'grid-outage-episode',
+  trigger: { kind: 'condition', condition: gridCondition('lessThanOrEqual', 10), holdSeconds: 120, recoverySeconds: 60 },
+  endTrigger: { kind: 'condition', condition: gridCondition('greaterThan', 180), holdSeconds: 300, recoverySeconds: 0 },
+  actions: [{ deviceId: 7, operation: 'power', value: 'off', restore: 'restorePrevious' }, { deviceId: 8, operation: 'power', value: 'off', restore: 'none' },
+    { deviceId: 20, operation: 'fan', value: 'quiet', restore: 'restorePrevious' },
+    { deviceId: 20, operation: 'target', value: '-2', relative: true, restore: 'restorePrevious' }],
+  steps: [{ name: 'Батерия под 50%', enabled: false, holdSeconds: 120, condition: gridCondition('lessThanOrEqual', 10), actions: [] }],
+  cooldownMinutes: 0, maxRunsPerHour: 4, priority: 50, restoreStepSeconds: 45, recoveryLabel: 'стабилна мрежа',
+  notifications: { onStart: true, onEnd: true, onProblem: true },
+}
+const episode: AutomationEpisode = {
+  id: 5, ruleId: 3, ruleName: 'Отпадане на мрежата', mode: 'live', status: 'active', startedAt: '2026-12-04T20:14:00Z', endDetectedAt: null,
+  closedAt: null, closeReason: null, interruptions: 0, recoveryLabel: 'стабилна мрежа', endHoldSeconds: 300,
+  entries: [
+    { deviceId: 7, deviceName: 'Бойлер', operation: 'power', stage: 0, before: 'on', applied: 'off', appliedAt: '2026-12-04T20:14:00Z', restore: 'restorePrevious',
+      restoreValue: null, status: 'applied', reason: null, attempts: 0, restoredValue: null, restoredAt: null },
+    { deviceId: 8, deviceName: 'Печка', operation: 'power', stage: 0, before: 'on', applied: 'off', appliedAt: '2026-12-04T20:14:00Z', restore: 'none',
+      restoreValue: null, status: 'applied', reason: null, attempts: 0, restoredValue: null, restoredAt: null },
+  ],
+}
+
+it('shows an active episode banner and the episode history with before, applied and restore for each device', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-04T20:30:00Z'))
+  vi.spyOn(automationsApi, 'overview').mockResolvedValue(overview({ episodes: [episode] }))
+  vi.spyOn(automationsApi, 'devices').mockResolvedValue(devices)
+  vi.spyOn(automationsApi, 'runs').mockResolvedValue([])
+  vi.spyOn(alertsApi, 'catalog').mockResolvedValue([])
+  vi.spyOn(automationsApi, 'episodes').mockResolvedValue([episode, { ...episode, id: 4, status: 'closed', startedAt: '2026-12-03T18:00:00Z',
+    endDetectedAt: '2026-12-03T18:40:00Z', closedAt: '2026-12-03T18:42:00Z', interruptions: 1, entries: [
+      { ...episode.entries[0]!, status: 'not_restored', reason: 'manualChange' },
+      { ...episode.entries[1]!, status: 'kept', reason: 'restoreNone' },
+    ] }])
+  show(<AutomationsSection property={property} />)
+  expect(await screen.findByText('Отпадане на мрежата от 22:14 · изключени: Бойлер, Печка · ще се върнат 5 мин след стабилна мрежа'))
+    .toBeInTheDocument()
+  const history = await screen.findByRole('region', { name: 'Епизоди' })
+  const closed = within(history).getAllByRole('region').find(card => card.textContent?.includes('Приключен'))!
+  expect(closed).toHaveTextContent('Начало 03.12.2026, 20:00 → край 03.12.2026, 20:40 → върнато 03.12.2026, 20:42')
+  expect(closed).toHaveTextContent('връщането е прекъснато 1×')
+  const boiler = within(closed).getByText('Бойлер').closest('tr')!
+  expect(boiler).toHaveTextContent('Захранване')
+  expect(boiler).toHaveTextContent('Върни предишното')
+  expect(boiler).toHaveTextContent('Не е върнато · Устройството е променено ръчно по време на епизода')
+  expect(within(closed).getByText('Печка').closest('tr')).toHaveTextContent('Оставено · Настроено да не се връща')
+  expect(history).not.toHaveTextContent(/UTC|GMT/)
+})
+
+it('opens the grid outage template as an editable draft with restore modes, start and end, and saves it', async () => {
+  vi.spyOn(automationsApi, 'overview').mockResolvedValue(overview({ rules: [] }))
+  vi.spyOn(automationsApi, 'devices').mockResolvedValue([...devices, climate])
+  vi.spyOn(automationsApi, 'runs').mockResolvedValue([])
+  vi.spyOn(alertsApi, 'catalog').mockResolvedValue([voltage])
+  vi.spyOn(automationsApi, 'templates').mockResolvedValue([template])
+  const create = vi.spyOn(automationsApi, 'create').mockResolvedValue({ id: 12 })
+  // The alert templates link here with ?automationTemplate=grid-outage.
+  show(<AutomationsSection property={property} />, '/properties/1/automations?automationTemplate=grid-outage')
+  expect(await screen.findByRole('heading', { name: 'Нова автоматизация' })).toBeInTheDocument()
+  expect(screen.getByLabelText('Име')).toHaveValue('Отпадане на мрежата')
+  expect(screen.getByLabelText(/Епизод с връщане/)).toBeChecked()
+  expect(screen.getByRole('group', { name: 'Начало' })).toBeInTheDocument()
+  expect(screen.getByRole('group', { name: 'Край' })).toBeInTheDocument()
+  const restore = (index: number) => within(screen.getByRole('group', { name: `Действие ${index}` })).getByLabelText('При възстановяване')
+  expect(restore(1)).toHaveValue('restorePrevious')
+  expect(restore(2)).toHaveValue('none')
+  expect(within(screen.getByRole('group', { name: 'Действие 4' })).getByLabelText('Относително към целта преди епизода')).toBeChecked()
+  expect(screen.getByLabelText('Стъпката е включена')).not.toBeChecked()
+
+  // A specific restore shows its value field.
+  fireEvent.change(restore(2), { target: { value: 'setSpecific' } })
+  const specific = within(screen.getByRole('group', { name: 'Действие 2' })).getByLabelText('Стойност при връщане')
+  fireEvent.change(specific, { target: { value: 'on' } })
+  fireEvent.change(screen.getByLabelText('Пауза между устройствата при връщане (сек)'), { target: { value: '60' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Запази' }))
+  await waitFor(() => expect(create).toHaveBeenCalled())
+  expect(create.mock.calls[0]![1]).toMatchObject({
+    name: 'Отпадане на мрежата', enabled: false, mode: 'simulate', restoreStepSeconds: 60,
+    endTrigger: { kind: 'condition', holdSeconds: 300 },
+    actions: [{ deviceId: 7, restore: 'restorePrevious' }, { deviceId: 8, restore: 'setSpecific', restoreValue: 'on' }, { deviceId: 20, operation: 'fan' },
+      { deviceId: 20, operation: 'target', value: '-2', relative: true }],
+  })
+})
+
+it('builds an episode rule by hand: end trigger, restore mode per action and validation', async () => {
+  const create = vi.spyOn(automationsApi, 'create').mockResolvedValue({ id: 13 })
+  show(<AutomationEditor property={property} overview={overview()} devices={devices} catalog={[voltage]} initial={emptyAutomation()}
+    onSaved={() => undefined} onCancel={() => undefined} />)
+  expect(screen.queryByLabelText('При възстановяване')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByLabelText(/Епизод с връщане/))
+  fireEvent.change(screen.getByLabelText('Име'), { target: { value: 'Ръчно' } })
+  const start = within(screen.getByRole('group', { name: 'Начало' }))
+  fireEvent.click(start.getByRole('button', { name: 'Add condition' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Добави действие' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Запази' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('Край: Добави поне едно условие.')
+  const end = within(screen.getByRole('group', { name: 'Край' }))
+  fireEvent.click(end.getByLabelText('График'))
+  const action = within(screen.getByRole('group', { name: 'Действие 1' }))
+  expect(action.getByLabelText('При възстановяване')).toHaveValue('restorePrevious')
+  fireEvent.change(action.getByLabelText('При възстановяване'), { target: { value: 'none' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Запази' }))
+  await waitFor(() => expect(create).toHaveBeenCalled())
+  expect(create.mock.calls[0]![1]).toMatchObject({ endTrigger: { kind: 'schedule' }, actions: [{ deviceId: 7, restore: 'none' }] })
 })

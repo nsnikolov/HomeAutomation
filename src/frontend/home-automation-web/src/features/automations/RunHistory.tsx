@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
-  actionText, AutomationApiError, automationKeys, automationsApi, reasonLabels, resultLabels, type AutomationResult, type AutomationRuleView,
+  actionText, AutomationApiError, automationKeys, automationsApi, phaseLabels, reasonLabels, resultLabels, type AutomationResult, type AutomationRuleView,
   type AutomationRun, type AutomationTarget,
 } from '../../shared/automations'
 import { formatDateTime } from '../../shared/dates'
@@ -9,10 +9,12 @@ import type { Property } from '../../shared/types'
 import { Badge, Card } from '../../shared/ui'
 
 const resultTone: Record<AutomationResult, string> = {
-  wouldRun: 'tone-info', sent: 'tone-info', confirmed: 'tone-ok', failed: 'tone-alarm', skipped: 'tone-neutral',
+  wouldRun: 'tone-info', wouldRestore: 'tone-info', sent: 'tone-info', confirmed: 'tone-ok', failed: 'tone-alarm', skipped: 'tone-neutral',
 }
 
 function triggerLabel(run: AutomationRun, timeZone: string) {
+  const phase = run.phase && phaseLabels[run.phase]
+  if (phase) return `Епизод: ${phase.toLowerCase()}`
   const at = run.trigger?.at ? formatDateTime(run.trigger.at, timeZone) : null
   if (run.triggerKind === 'schedule') return `График${at ? ` (${at})` : ''}`
   if (run.triggerKind === 'incident') return `Инцидент${at ? ` (${at})` : ''}`

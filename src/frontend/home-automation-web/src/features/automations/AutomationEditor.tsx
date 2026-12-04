@@ -1,9 +1,10 @@
 import { useId, useMemo, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
-import { conditions, signalIndex, type RuleGroup, type SignalCatalogEntry } from '../../shared/alerts'
+import { conditions, signalIndex, type RuleGroup, type SignalCatalogEntry, type SignalIndex } from '../../shared/alerts'
 import {
-  AutomationApiError, automationsApi, operationLabels, weekdays, type AutomationAction, type AutomationMode, type AutomationOverview,
-  type AutomationRuleInput, type AutomationTarget, type AutomationTriggerKind, type Operation,
+  AutomationApiError, automationsApi, operationLabels, restoreLabels, weekdays, type AutomationAction, type AutomationMode, type AutomationOverview,
+  type AutomationRuleInput, type AutomationStep, type AutomationTarget, type AutomationTrigger, type AutomationTriggerKind, type Operation,
+  type RestoreMode,
 } from '../../shared/automations'
 import type { Property } from '../../shared/types'
 import { Button, Card, Input } from '../../shared/ui'
@@ -19,23 +20,37 @@ export function emptyAutomation(): AutomationRuleInput {
 
 const minutes = (value: string) => Math.max(0, Math.round(Number(value) * 60) || 0)
 const timePattern = /^([01]\d|2[0-3]):[0-5]\d$/
+const maxActions = 12
+const maxSteps = 4
+const emptyGroup: RuleGroup = { operator: 'and', children: [] }
+
+function triggerErrors(trigger: AutomationTrigger, prefix = ''): string[] {
+  const errors: string[] = []
+  if (trigger.kind === 'condition' && conditions(trigger.condition ?? emptyGroup).length === 0) errors.push(`${prefix}Добави поне едно условие.`)
+  if (trigger.kind === 'incident' && !trigger.incidentFamily) errors.push(`${prefix}Избери инцидента, който стартира правилото.`)
+  if (trigger.kind === 'schedule' && !timePattern.test(trigger.schedule?.time ?? '')) errors.push(`${prefix}Въведи час във формат чч:мм, например 07:30.`)
+  if (trigger.kind === 'schedule' && !(trigger.schedule?.days.length)) errors.push(`${prefix}Избери поне един ден.`)
+  return errors
+}
 
 /** Problems the editor explains before asking the server, which validates everything again. */
 export function validateAutomation(input: AutomationRuleInput): string[] {
   const errors: string[] = []
   if (!input.name.trim()) errors.push('Дай име на автоматизацията.')
-  const trigger = input.trigger
-  if (trigger.kind === 'condition' && conditions(trigger.condition ?? { operator: 'and', children: [] }).length === 0)
-    errors.push('Добави поне едно условие.')
-  if (trigger.kind === 'incident' && !trigger.incidentFamily) errors.push('Избери инцидента, който стартира правилото.')
-  if (trigger.kind === 'schedule' && !timePattern.test(trigger.schedule?.time ?? '')) errors.push('Въведи час във формат чч:мм, например 07:30.')
-  if (trigger.kind === 'schedule' && !(trigger.schedule?.days.length)) errors.push('Избери поне един ден.')
+  errors.push(...triggerErrors(input.trigger))
+  if (input.endTrigger) errors.push(...triggerErrors(input.endTrigger, 'Край: '))
   if (input.actions.length === 0) errors.push('Добави поне едно действие.')
-  if (input.actions.some(action => !action.value)) errors.push('Всяко действие има нужда от стойност.')
+  const all = [...input.actions, ...(input.steps ?? []).flatMap(step => step.actions)]
+  if (all.some(action => !action.value)) errors.push('Всяко действие има нужда от стойност.')
+  if (all.some(action => action.restore === 'setSpecific' && !action.restoreValue)) errors.push('Задай стойност за връщане при „Задай конкретно“.')
+  ;(input.steps ?? []).forEach((step, index) => {
+    if (step.enabled && step.actions.length === 0) errors.push(`Стъпка ${index + 1}: добави действие или я изключи.`)
+    if (conditions(step.condition).length === 0) errors.push(`Стъпка ${index + 1}: добави условие.`)
+  })
   return errors
 }
 
-function triggerFor(kind: AutomationTriggerKind, families: AutomationOverview['incidentFamilies']): AutomationRuleInput['trigger'] {
+function triggerFor(kind: AutomationTriggerKind, families: AutomationOverview['incidentFamilies']): AutomationTrigger {
   if (kind === 'incident') return { kind, incidentFamily: families[0]?.key ?? null, incidentEdge: 'opened' }
   if (kind === 'schedule') return { kind, schedule: { time: '07:00', days: ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'] } }
   return { kind, condition: { operator: 'and', children: [] }, holdSeconds: 300, recoverySeconds: 300 }
@@ -49,6 +64,13 @@ function defaultValue(device: AutomationTarget | undefined, operation: Operation
   return capability.values[0] ?? (capability.range ? String(capability.range.min) : '')
 }
 
+function nextConditionId(group: RuleGroup) {
+  const used = new Set(conditions(group).map(condition => condition.id))
+  let next = 1
+  while (used.has(`c${next}`)) next++
+  return `c${next}`
+}
+
 type Props = {
   property: Property; overview: AutomationOverview; devices: AutomationTarget[]; catalog: SignalCatalogEntry[]; initial: AutomationRuleInput
   ruleId?: number; revision?: number; onSaved: (message: string) => void; onCancel: () => void
@@ -59,9 +81,8 @@ export function AutomationEditor({ property, overview, devices, catalog, initial
   const [input, setInput] = useState<AutomationRuleInput>(initial)
   const [shownErrors, setShownErrors] = useState<string[]>([])
   const index = useMemo(() => signalIndex(catalog), [catalog])
-  const eligible = devices.filter(device => device.eligible)
-  const usable = eligible.filter(device => device.allowAutomation)
   const live = overview.settings.live
+  const episode = !!input.endTrigger
   const save = useMutation({
     mutationFn: async () => {
       if (ruleId === undefined) await automationsApi.create(property.id, input)
@@ -70,17 +91,9 @@ export function AutomationEditor({ property, overview, devices, catalog, initial
     onSuccess: () => onSaved(ruleId === undefined ? `„${input.name.trim()}“ е създадена.` : `„${input.name.trim()}“ е запазена.`),
   })
   const update = (patch: Partial<AutomationRuleInput>) => setInput(current => ({ ...current, ...patch }))
-  const trigger = input.trigger
-  const setTrigger = (patch: Partial<AutomationRuleInput['trigger']>) => update({ trigger: { ...trigger, ...patch } })
-  const nextId = () => {
-    const used = new Set(conditions(trigger.condition ?? { operator: 'and', children: [] }).map(condition => condition.id))
-    let next = 1
-    while (used.has(`c${next}`)) next++
-    return `c${next}`
-  }
-  const setAction = (at: number, action: AutomationAction | null) => update({
-    actions: action ? input.actions.map((item, position) => position === at ? action : item) : input.actions.filter((_, position) => position !== at),
-  })
+  const steps = input.steps ?? []
+  const setStep = (at: number, step: AutomationStep | null) =>
+    update({ steps: step ? steps.map((item, position) => position === at ? step : item) : steps.filter((_, position) => position !== at) })
 
   function submit() {
     const errors = validateAutomation(input)
@@ -112,99 +125,65 @@ export function AutomationEditor({ property, overview, devices, catalog, initial
       <p id={`${hintId}-priority`} className="muted wide">Ако няколко правила искат различни неща за едно устройство едновременно, печели по-високият
         приоритет; другите се пропускат като конфликт.</p>
       <label className="check"><input type="checkbox" checked={input.enabled} onChange={event => update({ enabled: event.target.checked })} />Включена</label>
+      <label className="check wide"><input type="checkbox" checked={episode} onChange={event => update(event.target.checked
+        ? { endTrigger: triggerFor('condition', overview.incidentFamilies), restoreStepSeconds: input.restoreStepSeconds ?? 45,
+          notifications: input.notifications ?? { onStart: true, onEnd: true, onProblem: true } }
+        : { endTrigger: null, steps: null })} />Епизод с връщане: при „Край“ върни промените</label>
     </div>
 
-    <h3>Тригер</h3>
-    <fieldset className="automation-trigger-kind">
-      <legend className="sr-only">Вид тригер</legend>
-      {([['condition', 'Условие върху данни'], ['incident', 'Инцидент от аларма'], ['schedule', 'График']] as const).map(([kind, label]) =>
-        <label key={kind} className="check"><input type="radio" name={`${hintId}-trigger`} checked={trigger.kind === kind}
-          onChange={() => update({ trigger: triggerFor(kind, overview.incidentFamilies) })} />{label}</label>)}
-    </fieldset>
-    {trigger.kind === 'condition' && <>
-      <GroupEditor group={trigger.condition ?? { operator: 'and', children: [] }} depth={1} index={index} timeZone={property.timeZone}
-        nextId={nextId} onChange={(condition: RuleGroup) => setTrigger({ condition })} />
+    <h3>{episode ? 'Начало' : 'Тригер'}</h3>
+    <TriggerEditor trigger={input.trigger} overview={overview} index={index} property={property} label={episode ? 'Начало' : 'Тригер'}
+      onChange={trigger => update({ trigger })} />
+    {episode && <>
+      <h3>Край</h3>
+      <p className="muted">Когато условието за край се задържи, епизодът свършва и промените се връщат по едно устройство, в обратен ред.</p>
+      <TriggerEditor trigger={input.endTrigger!} overview={overview} index={index} property={property} label="Край" end
+        onChange={endTrigger => update({ endTrigger })} />
       <div className="rule-fields">
-        <label>Задържане (мин)<Input type="number" min={0} max={1440} step={0.5} value={(trigger.holdSeconds ?? 0) / 60}
-          onChange={event => setTrigger({ holdSeconds: minutes(event.target.value) })} /></label>
-        <label>Изчакване преди повторно задействане (мин)<Input type="number" min={0} max={1440} step={0.5} value={(trigger.recoverySeconds ?? 0) / 60}
-          onChange={event => setTrigger({ recoverySeconds: minutes(event.target.value) })} /></label>
-        <p className="muted wide">Условието трябва да е изпълнено поне толкова минути. После правилото не се задейства отново, докато условието
-          не спре да е изпълнено за времето на изчакване. Хистерезисът на всяко условие задава отделен праг за това.
-          При стари или липсващи данни правилото не прави нищо.</p>
+        <label>Пауза между устройствата при връщане (сек)<Input type="number" min={5} max={600} value={input.restoreStepSeconds ?? 45}
+          onChange={event => update({ restoreStepSeconds: Math.min(600, Math.max(5, Math.round(Number(event.target.value)) || 45)) })} /></label>
+        <label>Текст за банера (край)<Input value={input.recoveryLabel ?? ''} maxLength={60} placeholder="например стабилна мрежа"
+          onChange={event => update({ recoveryLabel: event.target.value || null })} /></label>
+        <fieldset className="wide automation-days">
+          <legend>Известия</legend>
+          {([['onStart', 'При начало'], ['onEnd', 'При край (какво е върнато)'], ['onProblem', 'При проблем с връщането']] as const).map(([key, label]) =>
+            <label key={key} className="check"><input type="checkbox" checked={input.notifications?.[key] ?? true}
+              onChange={event => update({ notifications: { onStart: true, onEnd: true, onProblem: true, ...input.notifications, [key]: event.target.checked } })} />
+              {label}</label>)}
+        </fieldset>
       </div>
     </>}
-    {trigger.kind === 'incident' && <div className="rule-fields">
-      {overview.incidentFamilies.length === 0
-        ? <p className="muted wide">В този имот няма аларми, които отварят инциденти. Създай аларма, например „Set up grid outage alerts“.</p>
-        : <label>Инцидент<select className="input select-input" value={trigger.incidentFamily ?? ''}
-          onChange={event => setTrigger({ incidentFamily: event.target.value })}>
-          {overview.incidentFamilies.map(family => <option key={family.key} value={family.key}>{family.label} ({family.key})</option>)}
-        </select></label>}
-      <label>Кога<select className="input select-input" value={trigger.incidentEdge ?? 'opened'}
-        onChange={event => setTrigger({ incidentEdge: event.target.value as 'opened' | 'resolved' })}>
-        <option value="opened">Когато се отвори</option><option value="resolved">Когато се затвори</option>
-      </select></label>
-    </div>}
-    {trigger.kind === 'schedule' && <div className="rule-fields">
-      <label>Час (чч:мм)<Input value={trigger.schedule?.time ?? ''} placeholder="07:30" maxLength={5} inputMode="numeric"
-        onChange={event => setTrigger({ schedule: { days: trigger.schedule?.days ?? [], time: event.target.value } })} /></label>
-      <fieldset className="wide automation-days">
-        <legend>Дни</legend>
-        {weekdays.map(day => <label key={day.value} className="check"><input type="checkbox" checked={trigger.schedule?.days.includes(day.value) ?? false}
-          onChange={event => {
-            const days = trigger.schedule?.days ?? []
-            setTrigger({ schedule: { time: trigger.schedule?.time ?? '07:00',
-              days: event.target.checked ? [...days, day.value] : days.filter(item => item !== day.value) } })
-          }} />{day.label}</label>)}
-      </fieldset>
-      <p className="muted wide">По местно време на имота ({property.timeZone}). При смяна на часа несъществуващият час се изпълнява веднага след
-        прехода, а повтарящият се час – само веднъж.</p>
-    </div>}
 
     <h3>Действия</h3>
-    {input.actions.map((action, at) => {
-      const device = devices.find(item => item.deviceId === action.deviceId)
-      const capability = device?.capabilities.find(item => item.operation === action.operation)
-      return <div key={at} className="rule-condition automation-action" role="group" aria-label={`Действие ${at + 1}`}>
-        <label>Устройство<select className="input select-input" value={action.deviceId} aria-describedby={`${hintId}-devices`}
-          onChange={event => {
-            const next = devices.find(item => item.deviceId === Number(event.target.value))
-            const operation = next?.capabilities[0]?.operation ?? 'power'
-            setAction(at, { deviceId: Number(event.target.value), operation, value: defaultValue(next, operation) })
-          }}>
-          {eligible.map(item => <option key={item.deviceId} value={item.deviceId} disabled={!item.allowAutomation && item.deviceId !== action.deviceId}>
-            {item.name}{item.allowAutomation ? '' : ' — автоматизацията не е разрешена'}</option>)}
-        </select></label>
-        <label>Операция<select className="input select-input" value={action.operation}
-          onChange={event => {
-            const operation = event.target.value as Operation
-            setAction(at, { ...action, operation, value: defaultValue(device, operation) })
-          }}>
-          {(device?.capabilities ?? [{ operation: action.operation }]).map(item =>
-            <option key={item.operation} value={item.operation}>{operationLabels[item.operation]}</option>)}
-        </select></label>
-        {action.operation === 'power'
-          ? <label>Стойност<select className="input select-input" value={action.value} onChange={event => setAction(at, { ...action, value: event.target.value })}>
-            <option value="on">Включи</option><option value="off">Изключи</option></select></label>
-          : capability?.values.length && !capability.range
-            ? <label>Стойност<select className="input select-input" value={action.value} onChange={event => setAction(at, { ...action, value: event.target.value })}>
-              {capability.values.map(value => <option key={value} value={value}>{value}</option>)}</select></label>
-            : <label>Стойност{capability?.range ? ` (${capability.range.min}–${capability.range.max}${capability.values.length ? ` или ${capability.values.join(', ')}` : ''})` : ''}
-              <Input value={action.value} maxLength={32} onChange={event => setAction(at, { ...action, value: event.target.value.trim() })} /></label>}
-        {device && !device.allowAutomation && <p className="automation-warning wide">{device.name} не разрешава автоматизация; действието ще се пропуска.</p>}
-        <Button variant="ghost" onClick={() => setAction(at, null)}>Премахни действието</Button>
+    <ActionsEditor actions={input.actions} devices={devices} episode={episode} label="Действие" hintId={`${hintId}-devices`}
+      onChange={actions => update({ actions })} />
+
+    {episode && <>
+      <h3>Стъпки</h3>
+      <p className="muted">Допълнителни действия със собствено условие, например „батерия под 50%“. Стъпката се изпълнява веднъж за епизод, а при
+        край се връща като останалите.</p>
+      {steps.map((step, at) => <div key={at} className="rule-group automation-step" role="group" aria-label={`Стъпка ${at + 1}`}>
+        <div className="rule-fields">
+          <label>Име на стъпката<Input value={step.name} maxLength={60} onChange={event => setStep(at, { ...step, name: event.target.value })} /></label>
+          <label>Задържане (мин)<Input type="number" min={0} max={1440} step={0.5} value={step.holdSeconds / 60}
+            onChange={event => setStep(at, { ...step, holdSeconds: minutes(event.target.value) })} /></label>
+          <label className="check"><input type="checkbox" checked={step.enabled} onChange={event => setStep(at, { ...step, enabled: event.target.checked })} />
+            Стъпката е включена</label>
+        </div>
+        <GroupEditor group={step.condition} depth={1} index={index} timeZone={property.timeZone} nextId={() => nextConditionId(step.condition)}
+          onChange={condition => setStep(at, { ...step, condition })} />
+        <ActionsEditor actions={step.actions} devices={devices} episode label={`Стъпка ${at + 1}, действие`} hintId={`${hintId}-devices`}
+          onChange={actions => setStep(at, { ...step, actions })} />
+        <Button variant="ghost" onClick={() => setStep(at, null)}>Премахни стъпката</Button>
+      </div>)}
+      <div className="filters">
+        <Button variant="outline" disabled={steps.length >= maxSteps}
+          onClick={() => update({ steps: [...steps, { name: `Стъпка ${steps.length + 1}`, enabled: false, condition: emptyGroup, holdSeconds: 120, actions: [] }] })}>
+          Добави стъпка</Button>
       </div>
-    })}
-    <div className="filters">
-      <Button variant="outline" disabled={usable.length === 0 || input.actions.length >= 6}
-        onClick={() => {
-          const device = usable[0]!
-          const operation = device.capabilities[0]?.operation ?? 'power'
-          update({ actions: [...input.actions, { deviceId: device.deviceId, operation, value: defaultValue(device, operation) }] })
-        }}>Добави действие</Button>
-    </div>
-    <p id={`${hintId}-devices`} className="muted">{usable.length === 0 ? 'Още няма устройство, което разрешава автоматизация. ' : ''}
+    </>}
+    <p id={`${hintId}-devices`} className="muted">{devices.some(device => device.eligible && device.allowAutomation) ? ''
+      : 'Още няма устройство, което разрешава автоматизация. '}
       Устройство се добавя, след като Owner избере „Разреши автоматизация“ в менюто „⋯“ на картата му (Daikin или eWeLink).
       Altherma, Smart Life / Tuya и Growatt са само за четене и не могат да бъдат цел.</p>
 
@@ -215,4 +194,134 @@ export function AutomationEditor({ property, overview, devices, catalog, initial
       <Button variant="ghost" onClick={onCancel}>Отказ</Button>
     </div>
   </Card>
+}
+
+/** A start or end trigger: a condition with hold and recovery, an alert incident, or a schedule. */
+function TriggerEditor({ trigger, overview, index, property, label, end = false, onChange }: {
+  trigger: AutomationTrigger; overview: AutomationOverview; index: SignalIndex; property: Property; label: string; end?: boolean
+  onChange: (trigger: AutomationTrigger) => void
+}) {
+  const name = useId()
+  const set = (patch: Partial<AutomationTrigger>) => onChange({ ...trigger, ...patch })
+  return <div role="group" aria-label={label}>
+    <fieldset className="automation-trigger-kind">
+      <legend className="sr-only">Вид тригер ({label})</legend>
+      {([['condition', 'Условие върху данни'], ['incident', 'Инцидент от аларма'], ['schedule', 'График']] as const).map(([kind, text]) =>
+        <label key={kind} className="check"><input type="radio" name={name} checked={trigger.kind === kind}
+          onChange={() => onChange(triggerFor(kind, overview.incidentFamilies))} />{text}</label>)}
+    </fieldset>
+    {trigger.kind === 'condition' && <>
+      <GroupEditor group={trigger.condition ?? emptyGroup} depth={1} index={index} timeZone={property.timeZone}
+        nextId={() => nextConditionId(trigger.condition ?? emptyGroup)} onChange={(condition: RuleGroup) => set({ condition })} />
+      <div className="rule-fields">
+        <label>Задържане (мин)<Input type="number" min={0} max={1440} step={0.5} value={(trigger.holdSeconds ?? 0) / 60}
+          onChange={event => set({ holdSeconds: minutes(event.target.value) })} /></label>
+        {!end && <label>Изчакване преди повторно задействане (мин)<Input type="number" min={0} max={1440} step={0.5}
+          value={(trigger.recoverySeconds ?? 0) / 60} onChange={event => set({ recoverySeconds: minutes(event.target.value) })} /></label>}
+        <p className="muted wide">{end
+          ? 'Условието за край трябва да е изпълнено без прекъсване толкова минути, например „мрежата е налична 5 мин“.'
+          : 'Условието трябва да е изпълнено поне толкова минути. После правилото не се задейства отново, докато условието не спре да е изпълнено за времето на изчакване. Хистерезисът на всяко условие задава отделен праг за това.'}
+          {' '}При стари или липсващи данни нищо не започва и не свършва.</p>
+      </div>
+    </>}
+    {trigger.kind === 'incident' && <div className="rule-fields">
+      {overview.incidentFamilies.length === 0
+        ? <p className="muted wide">В този имот няма аларми, които отварят инциденти. Създай аларма, например „Set up grid outage alerts“.</p>
+        : <label>Инцидент<select className="input select-input" value={trigger.incidentFamily ?? ''}
+          onChange={event => set({ incidentFamily: event.target.value })}>
+          {overview.incidentFamilies.map(family => <option key={family.key} value={family.key}>{family.label} ({family.key})</option>)}
+        </select></label>}
+      <label>Кога<select className="input select-input" value={trigger.incidentEdge ?? 'opened'}
+        onChange={event => set({ incidentEdge: event.target.value as 'opened' | 'resolved' })}>
+        <option value="opened">Когато се отвори</option><option value="resolved">Когато се затвори</option>
+      </select></label>
+    </div>}
+    {trigger.kind === 'schedule' && <div className="rule-fields">
+      <label>Час (чч:мм)<Input value={trigger.schedule?.time ?? ''} placeholder="07:30" maxLength={5} inputMode="numeric"
+        onChange={event => set({ schedule: { days: trigger.schedule?.days ?? [], time: event.target.value } })} /></label>
+      <fieldset className="wide automation-days">
+        <legend>Дни</legend>
+        {weekdays.map(day => <label key={day.value} className="check"><input type="checkbox" checked={trigger.schedule?.days.includes(day.value) ?? false}
+          onChange={event => {
+            const days = trigger.schedule?.days ?? []
+            set({ schedule: { time: trigger.schedule?.time ?? '07:00', days: event.target.checked ? [...days, day.value] : days.filter(item => item !== day.value) } })
+          }} />{day.label}</label>)}
+      </fieldset>
+      <p className="muted wide">По местно време на имота ({property.timeZone}). При смяна на часа несъществуващият час се изпълнява веднага след
+        прехода, а повтарящият се час – само веднъж.</p>
+    </div>}
+  </div>
+}
+
+/** Action rows: device, operation, value and, in an episode, what happens to the change when it ends. */
+function ActionsEditor({ actions, devices, episode, label, hintId, onChange }: {
+  actions: AutomationAction[]; devices: AutomationTarget[]; episode: boolean; label: string; hintId: string
+  onChange: (actions: AutomationAction[]) => void
+}) {
+  const eligible = devices.filter(device => device.eligible)
+  const usable = eligible.filter(device => device.allowAutomation)
+  const set = (at: number, action: AutomationAction | null) =>
+    onChange(action ? actions.map((item, position) => position === at ? action : item) : actions.filter((_, position) => position !== at))
+  return <>
+    {actions.map((action, at) => {
+      const device = devices.find(item => item.deviceId === action.deviceId)
+      const capability = device?.capabilities.find(item => item.operation === action.operation)
+      const restore = action.restore ?? 'restorePrevious'
+      const valueField = (text: string, value: string, change: (value: string) => void) => action.operation === 'power'
+        ? <label>{text}<select className="input select-input" value={value} onChange={event => change(event.target.value)}>
+          <option value="on">Включи</option><option value="off">Изключи</option></select></label>
+        : capability?.values.length && !capability.range && !action.relative
+          ? <label>{text}<select className="input select-input" value={value} onChange={event => change(event.target.value)}>
+            {capability.values.map(item => <option key={item} value={item}>{item}</option>)}</select></label>
+          : <label>{text}{action.relative ? ' (°C спрямо преди)' : capability?.range
+            ? ` (${capability.range.min}–${capability.range.max}${capability.values.length ? ` или ${capability.values.join(', ')}` : ''})` : ''}
+            <Input value={value} maxLength={32} onChange={event => change(event.target.value.trim())} /></label>
+      return <div key={at} className="rule-condition automation-action" role="group" aria-label={`${label} ${at + 1}`}>
+        <label>Устройство<select className="input select-input" value={action.deviceId} aria-describedby={hintId}
+          onChange={event => {
+            const next = devices.find(item => item.deviceId === Number(event.target.value))
+            const operation = next?.capabilities[0]?.operation ?? 'power'
+            set(at, { deviceId: Number(event.target.value), operation, value: defaultValue(next, operation), restore })
+          }}>
+          {eligible.map(item => <option key={item.deviceId} value={item.deviceId} disabled={!item.allowAutomation && item.deviceId !== action.deviceId}>
+            {item.name}{item.allowAutomation ? '' : ' — автоматизацията не е разрешена'}</option>)}
+        </select></label>
+        <label>Операция<select className="input select-input" value={action.operation}
+          onChange={event => {
+            const operation = event.target.value as Operation
+            set(at, { ...action, operation, value: defaultValue(device, operation), relative: false, restoreValue: null })
+          }}>
+          {(device?.capabilities ?? [{ operation: action.operation }]).map(item =>
+            <option key={item.operation} value={item.operation}>{operationLabels[item.operation]}</option>)}
+        </select></label>
+        {valueField('Стойност', action.value, value => set(at, { ...action, value }))}
+        {action.operation === 'target' && <label className="check"><input type="checkbox" checked={!!action.relative}
+          onChange={event => set(at, { ...action, relative: event.target.checked, value: event.target.checked ? '-2' : defaultValue(device, 'target') })} />
+          Относително към целта преди епизода</label>}
+        {episode && <label>При възстановяване<select className="input select-input" value={restore}
+          onChange={event => {
+            const next = event.target.value as RestoreMode
+            set(at, { ...action, restore: next, restoreValue: next === 'setSpecific' ? action.restoreValue ?? (action.operation === 'power' ? 'on' : '') : null })
+          }}>
+          {(Object.keys(restoreLabels) as RestoreMode[]).map(mode => <option key={mode} value={mode}>{restoreLabels[mode]}</option>)}
+        </select></label>}
+        {episode && restore === 'setSpecific' && (action.operation === 'power'
+          ? <label>Стойност при връщане<select className="input select-input" value={action.restoreValue ?? 'on'}
+            onChange={event => set(at, { ...action, restoreValue: event.target.value })}>
+            <option value="on">Включи</option><option value="off">Изключи</option></select></label>
+          : <label>Стойност при връщане<Input value={action.restoreValue ?? ''} maxLength={32}
+            onChange={event => set(at, { ...action, restoreValue: event.target.value.trim() || null })} /></label>)}
+        {device && !device.allowAutomation && <p className="automation-warning wide">{device.name} не разрешава автоматизация; действието ще се пропуска.</p>}
+        <Button variant="ghost" onClick={() => set(at, null)}>Премахни действието</Button>
+      </div>
+    })}
+    <div className="filters">
+      <Button variant="outline" disabled={usable.length === 0 || actions.length >= maxActions}
+        onClick={() => {
+          const device = usable[0]!
+          const operation = device.capabilities[0]?.operation ?? 'power'
+          onChange([...actions, { deviceId: device.deviceId, operation, value: defaultValue(device, operation), restore: 'restorePrevious' }])
+        }}>Добави действие</Button>
+    </div>
+  </>
 }

@@ -11,6 +11,7 @@ namespace HomeAutomation.UnitTests;
 /// trigger with a hold period, incident triggers, the emergency stop, simulation by default and live execution with readback and a failure
 /// incident. No provider is contacted and no device command leaves the process.
 /// </summary>
+[Collection("automation-mysql")]
 public sealed class AutomationMySqlTests
 {
     private static readonly DateTimeOffset T0 = new(2026, 12, 1, 10, 0, 0, TimeSpan.Zero);

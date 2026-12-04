@@ -51,6 +51,60 @@ internal static class AutomationTemplates
         return result;
     }
 
+    public const string GridOutageEpisodeCode = "grid-outage-episode";
+
+    /// <summary>
+    /// “Отпадане на мрежата”: an episode that starts when every Growatt inverter has lost AC input for 2 minutes (fresh readings only) and ends
+    /// when AC input is present on every inverter for 5 minutes. Draft actions: Boiler off (restored), Cooker off (kept off), air conditioners to
+    /// the quiet fan and 2 °C lower (restored). Two battery steps are prepared but disabled. Always a disabled simulation draft; nothing is saved
+    /// until a user reviews it, and device settings are never touched.
+    /// </summary>
+    public static AutomationRuleInput? GridOutageEpisode(IReadOnlyList<SignalCatalogEntry> catalog, IReadOnlyList<AutomationTarget> targets)
+    {
+        var voltage = Measurements(catalog, Metric.GridVoltage).Where(entry => entry.DeviceId is not null).ToArray();
+        if (voltage.Length == 0) return null;
+        var aggregation = voltage.Length == 1 ? SignalAggregation.Single : SignalAggregation.All;
+        var freshness = voltage.Max(entry => entry.SuggestedFreshnessSeconds);
+        var signals = voltage.Select(entry => entry.Signal).ToArray();
+        var start = new AutomationTrigger(AutomationTriggerKind.Condition, Group(new RuleCondition("c1", signals, aggregation,
+            ConditionOperator.LessThanOrEqual, GridSupply.LostAtOrBelowVolts, Unit: "V", RecoveryNumber: GridSupply.PresentAboveVolts,
+            FreshnessSeconds: freshness)), HoldSeconds: 120, RecoverySeconds: 60);
+        var end = new AutomationTrigger(AutomationTriggerKind.Condition, Group(new RuleCondition("c1", signals, aggregation,
+            ConditionOperator.GreaterThan, GridSupply.PresentAboveVolts, Unit: "V", FreshnessSeconds: freshness)), HoldSeconds: 300, RecoverySeconds: 0);
+
+        var actions = new List<AutomationAction>();
+        if (Find(targets, "boiler", "бойлер") is { } boiler)
+            actions.Add(new AutomationAction(boiler.DeviceId, AutomationOperations.Power, "off", RestoreMode.RestorePrevious));
+        if (Find(targets, "cooker", "печка") is { } cooker)
+            actions.Add(new AutomationAction(cooker.DeviceId, AutomationOperations.Power, "off", RestoreMode.None));
+        var climate = targets.Where(target => target.Eligible && target.Provider == "daikin" && target.Kind == nameof(DeviceKind.AirConditioner)).ToArray();
+        foreach (var unit in climate)
+        {
+            if (unit.Capabilities.Any(capability => capability.Operation == AutomationOperations.Fan && capability.Values.Contains("quiet")))
+                actions.Add(new AutomationAction(unit.DeviceId, AutomationOperations.Fan, "quiet", RestoreMode.RestorePrevious));
+            if (unit.Capabilities.Any(capability => capability.Operation == AutomationOperations.Target && capability.Range is not null))
+                actions.Add(new AutomationAction(unit.DeviceId, AutomationOperations.Target, "-2", RestoreMode.RestorePrevious, Relative: true));
+        }
+        if (actions.Count == 0) return null;
+        actions = actions.Take(AutomationLimits.MaxActions).ToList();
+
+        var steps = new List<AutomationStep>();
+        if (Measurements(catalog, Metric.BatterySoc).FirstOrDefault() is { } battery)
+        {
+            RuleGroup Below(double percent) => Group(new RuleCondition("c1", [battery.Signal], SignalAggregation.Single, ConditionOperator.LessThan, percent,
+                Unit: "%", RecoveryNumber: percent + 5, FreshnessSeconds: battery.SuggestedFreshnessSeconds));
+            steps.Add(new AutomationStep("Батерия под 50%", false, Below(50), 120,
+                climate.Where(unit => unit.Capabilities.Any(capability => capability.Operation == AutomationOperations.Power))
+                    .Select(unit => new AutomationAction(unit.DeviceId, AutomationOperations.Power, "off", RestoreMode.RestorePrevious)).Take(AutomationLimits.MaxActions)
+                    .ToArray()));
+            steps.Add(new AutomationStep("Батерия под 30%", false, Below(30), 120, []));
+        }
+        return new AutomationRuleInput("Отпадане на мрежата",
+            "Изключва или намалява товарите при отпадане на мрежата и ги връща 5 минути след като мрежата е стабилна.", false, AutomationMode.Simulate,
+            start, actions, CooldownMinutes: 0, MaxRunsPerHour: 4, Priority: 50, TemplateCode: GridOutageEpisodeCode, EndTrigger: end, Steps: steps,
+            RestoreStepSeconds: AutomationLimits.DefaultRestoreStepSeconds, Notifications: new EpisodeNotifications(), RecoveryLabel: "стабилна мрежа");
+    }
+
     private static AutomationTarget? Find(IReadOnlyList<AutomationTarget> targets, params string[] names) =>
         targets.Where(target => target.Eligible && target.Capabilities.Any(capability => capability.Operation == AutomationOperations.Power))
             .FirstOrDefault(target => names.Any(name => target.Name.Contains(name, StringComparison.OrdinalIgnoreCase)));

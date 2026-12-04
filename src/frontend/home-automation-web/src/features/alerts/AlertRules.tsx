@@ -1,7 +1,7 @@
 import { PageHeader } from '../../shared/PageHeader'
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 import {
   AlertApiError, alertsApi, groupText, ruleSummary, signalIndex, type AlertRuleInput, type AlertRuleView, type Severity,
 } from '../../shared/alerts'
@@ -12,7 +12,7 @@ import { Badge, Button, Card } from '../../shared/ui'
 import { formatDateTime } from '../../shared/dates'
 import { SeverityBadge } from './AlertBits'
 import { emptyRule, RuleEditor } from './RuleEditor'
-import { AutomationsSection } from '../automations/AutomationsSection'
+import { automationTemplateParam, AutomationsSection } from '../automations/AutomationsSection'
 
 type Editing = { input: AlertRuleInput; ruleId?: number; revision?: number } | null
 type StatusFilter = '' | 'enabled' | 'disabled' | 'active'
@@ -49,6 +49,7 @@ export function AlertRules({ property, properties }: { property: Property; prope
   const [gridSetup, setGridSetup] = useState(false)
   const [deleting, setDeleting] = useState<AlertRuleView | null>(null)
   const [notice, setNotice] = useState('')
+  const [, setParams] = useSearchParams()
   const key = ['property', selected.id, 'alerts']
   const list = useQuery({ queryKey: [...key, 'rules'], queryFn: ({ signal }) => alertsApi.rules(selected.id, signal), retry: false })
   const catalog = useQuery({ queryKey: [...key, 'catalog'], queryFn: ({ signal }) => alertsApi.catalog(selected.id, signal), retry: false,
@@ -100,6 +101,10 @@ export function AlertRules({ property, properties }: { property: Property; prope
         <Button disabled={!catalog.data} onClick={() => { setNotice(''); setEditing({ input: emptyRule() }) }}>New rule</Button>
         <Button variant="outline" aria-expanded={templatesOpen} onClick={() => setTemplatesOpen(!templatesOpen)}>Templates</Button>
         {templates.data?.gridOutageSetup && <Button variant="outline" onClick={() => setGridSetup(true)}>Set up grid outage alerts</Button>}
+        {selected.id === property.id && <Button variant="outline" onClick={() => {
+          setParams(current => { const next = new URLSearchParams(current); next.set(automationTemplateParam, 'grid-outage'); return next })
+          document.getElementById('automations-actions')?.scrollIntoView?.({ behavior: 'smooth' })
+        }}>Автоматизация: Отпадане на мрежата</Button>}
       </>}
     </div>
     {notice && <p role="status" className="notice">{notice}</p>}
