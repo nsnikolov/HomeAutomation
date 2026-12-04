@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import {
-  AutomationApiError, automationKeys, automationsApi, operationLabels, reasonLabels, restoreLabels, snapshotLabels, type AutomationEpisode,
-  type EpisodeEntry,
+  AutomationApiError, automationKeys, automationsApi, closeReasonLabels, effectLabels, operationLabels, reasonLabels, restoreLabels, snapshotLabels,
+  type AutomationEpisode, type EpisodeEntry,
 } from '../../shared/automations'
 import { formatDateTime, formatWhen } from '../../shared/dates'
 import type { Property } from '../../shared/types'
@@ -59,7 +59,11 @@ export function EpisodeHistory({ property }: { property: Property }) {
         {episode.endDetectedAt && <> → край {formatDateTime(episode.endDetectedAt, property.timeZone)}</>}
         {episode.closedAt && <> → върнато {formatDateTime(episode.closedAt, property.timeZone)}</>}
         {episode.interruptions > 0 && <> · връщането е прекъснато {episode.interruptions}×</>}
-        {episode.closeReason === 'ruleDisabled' && <> · правилото е изключено</>}</p>
+        {episode.closeReason && closeReasonLabels[episode.closeReason] && <> · {closeReasonLabels[episode.closeReason]}</>}</p>
+      {episode.effectStatus && <p className={episode.effectStatus === 'failed' ? 'automation-warning' : 'muted'}>
+        {effectLabels[episode.effectStatus]}{episode.effectStatus === 'pending' && episode.effectDueAt
+          ? ` в ${formatWhen(episode.effectDueAt, property.timeZone)}` : ''}{episode.effectDetail ? `: ${episode.effectDetail}` : ''}
+        {episode.loadWatts != null && <small> · мощност {Math.round(episode.loadWatts)} W</small>}</p>}
       {episode.entries.length === 0 ? <p className="muted">Нищо не беше променено.</p>
         : <div className="table-scroll"><table className="rules-table">
           <thead><tr><th>Устройство</th><th>Операция</th><th>Преди</th><th>Направено</th><th>При възстановяване</th><th>Връщане</th></tr></thead>

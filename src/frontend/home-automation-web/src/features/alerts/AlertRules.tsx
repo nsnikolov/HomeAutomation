@@ -101,10 +101,11 @@ export function AlertRules({ property, properties }: { property: Property; prope
         <Button disabled={!catalog.data} onClick={() => { setNotice(''); setEditing({ input: emptyRule() }) }}>New rule</Button>
         <Button variant="outline" aria-expanded={templatesOpen} onClick={() => setTemplatesOpen(!templatesOpen)}>Templates</Button>
         {templates.data?.gridOutageSetup && <Button variant="outline" onClick={() => setGridSetup(true)}>Set up grid outage alerts</Button>}
-        {selected.id === property.id && <Button variant="outline" onClick={() => {
-          setParams(current => { const next = new URLSearchParams(current); next.set(automationTemplateParam, 'grid-outage'); return next })
-          document.getElementById('automations-actions')?.scrollIntoView?.({ behavior: 'smooth' })
-        }}>Автоматизация: Отпадане на мрежата</Button>}
+        {selected.id === property.id && ([['grid-outage', 'Автоматизация: Отпадане на мрежата'], ['solar-surplus', 'Автоматизация: Излишък от солар → бойлер']] as const)
+          .map(([code, text]) => <Button key={code} variant="outline" onClick={() => {
+            setParams(current => { const next = new URLSearchParams(current); next.set(automationTemplateParam, code); return next })
+            document.getElementById('automations-actions')?.scrollIntoView?.({ behavior: 'smooth' })
+          }}>{text}</Button>)}
       </>}
     </div>
     {notice && <p role="status" className="notice">{notice}</p>}

@@ -13,7 +13,8 @@ namespace HomeAutomation.Application;
 public sealed record AutomationRuleInput(string Name, string? Description, bool Enabled, AutomationMode Mode, AutomationTrigger Trigger,
     IReadOnlyList<AutomationAction> Actions, int CooldownMinutes = 0, int MaxRunsPerHour = 4, int Priority = 0, string? TemplateCode = null,
     int? ExpectedRevision = null, AutomationTrigger? EndTrigger = null, IReadOnlyList<AutomationStep>? Steps = null,
-    int RestoreStepSeconds = AutomationLimits.DefaultRestoreStepSeconds, EpisodeNotifications? Notifications = null, string? RecoveryLabel = null);
+    int RestoreStepSeconds = AutomationLimits.DefaultRestoreStepSeconds, EpisodeNotifications? Notifications = null, string? RecoveryLabel = null,
+    EpisodeOptions? Options = null);
 
 public sealed record AutomationRuleStatus(RulePhase Phase, Truth Result, DateTimeOffset? LastEvaluatedAt, DateTimeOffset? LastFiredAt);
 
@@ -22,9 +23,23 @@ public sealed record AutomationRuleView(long Id, long PropertyId, string Name, s
     AutomationMode EffectiveMode, AutomationTrigger Trigger, IReadOnlyList<AutomationAction> Actions, int CooldownMinutes, int MaxRunsPerHour,
     int Priority, string? TemplateCode, int Revision, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, AutomationRuleStatus Status,
     IReadOnlyList<string> Warnings, AutomationTrigger? EndTrigger = null, IReadOnlyList<AutomationStep>? Steps = null,
-    int RestoreStepSeconds = AutomationLimits.DefaultRestoreStepSeconds, EpisodeNotifications? Notifications = null, string? RecoveryLabel = null);
+    int RestoreStepSeconds = AutomationLimits.DefaultRestoreStepSeconds, EpisodeNotifications? Notifications = null, string? RecoveryLabel = null,
+    EpisodeOptions? Options = null);
 
-public sealed record AutomationSettingsView(bool Live, bool Stopped, DateTimeOffset? StoppedAt, int ManualHoldMinutes);
+/// <param name="Latitude">Property coordinates for sun-based time windows; null when unknown.</param>
+public sealed record AutomationSettingsView(bool Live, bool Stopped, DateTimeOffset? StoppedAt, int ManualHoldMinutes, double? Latitude = null,
+    double? Longitude = null);
+
+/// <summary>Owner-only property coordinates for sun-based windows; both null clears them.</summary>
+public sealed record AutomationLocationRequest(double? Latitude, double? Longitude);
+
+/// <summary>Episodes, hours with the rule's power-on changes applied, and the estimated energy (load power × time) in a period.</summary>
+public sealed record AutomationStatsPeriod(DateTimeOffset From, DateTimeOffset To, int Episodes, double Hours, double? EstimatedKwh);
+
+/// <param name="Today">The current local day.</param>
+/// <param name="Week">The current local week, Monday to Sunday.</param>
+public sealed record AutomationRuleStats(long RuleId, string RuleName, string? TemplateCode, AutomationMode Mode, AutomationStatsPeriod Today,
+    AutomationStatsPeriod Week);
 
 /// <param name="IncidentFamilies">Alert incident groups of the property that an incident trigger can name.</param>
 /// <param name="Episodes">Open episodes (active or restoring), for the banner.</param>
@@ -37,9 +52,12 @@ public sealed record AutomationEpisodeEntry(long DeviceId, string DeviceName, st
     DateTimeOffset? RestoredAt);
 
 /// <param name="EndHoldSeconds">How long the end condition must hold before restoring starts, for the banner.</param>
+/// <param name="EffectStatus">pending, passed, failed or skipped when an action has an effect check; null otherwise.</param>
+/// <param name="LoadWatts">The power used for the effect check and the energy estimate.</param>
 public sealed record AutomationEpisodeView(long Id, long RuleId, string RuleName, AutomationMode Mode, string Status, DateTimeOffset StartedAt,
     DateTimeOffset? EndDetectedAt, DateTimeOffset? ClosedAt, string? CloseReason, int Interruptions, string? RecoveryLabel, int EndHoldSeconds,
-    IReadOnlyList<AutomationEpisodeEntry> Entries);
+    IReadOnlyList<AutomationEpisodeEntry> Entries, string? EffectStatus = null, DateTimeOffset? EffectDueAt = null, string? EffectDetail = null,
+    double? LoadWatts = null);
 
 public sealed record AutomationFamily(string Key, string Label);
 
@@ -73,6 +91,9 @@ public interface IAutomations
     Task<IReadOnlyList<AutomationEpisodeView>?> EpisodesAsync(string user, long property, long? rule, int limit, CancellationToken ct);
     /// <summary>Drafts built from the property's devices and signals, such as the grid outage episode. Nothing is saved.</summary>
     Task<IReadOnlyList<AutomationRuleInput>?> TemplatesAsync(string user, long property, CancellationToken ct);
+    /// <summary>Today's and this week's episodes, hours and estimated energy per episode rule.</summary>
+    Task<IReadOnlyList<AutomationRuleStats>?> StatsAsync(string user, long property, CancellationToken ct);
+    Task<ManagementResult> SetLocationAsync(string user, long property, AutomationLocationRequest request, CancellationToken ct);
     Task<ManagementResult> CreateAsync(string user, long property, AutomationRuleInput input, CancellationToken ct);
     Task<ManagementResult> UpdateAsync(string user, long property, long rule, AutomationRuleInput input, CancellationToken ct);
     Task<ManagementResult> SetEnabledAsync(string user, long property, long rule, AutomationEnabledRequest request, CancellationToken ct);
@@ -113,7 +134,8 @@ public interface IAutomationDeviceControl
 /// </summary>
 public sealed record AutomationFire(long RuleId, int Revision, string RuleName, int Priority, AutomationMode Mode, AutomationTriggerKind TriggerKind,
     AutomationTriggerDetail Trigger, bool TriggerFresh, IReadOnlyList<AutomationAction> Actions, AutomationRuleLimits Limits, string Phase = "single",
-    int Stage = 0, long? EpisodeId = null, IReadOnlyDictionary<(long Device, string Operation), string>? Baselines = null);
+    int Stage = 0, long? EpisodeId = null, IReadOnlyDictionary<(long Device, string Operation), string>? Baselines = null,
+    IReadOnlyDictionary<(long Device, string Operation), DateTimeOffset>? AppliedAt = null);
 
 public sealed record AutomationCycle(long PropertyId, DateTimeOffset Now, bool Live, bool Stopped, int ManualHoldMinutes,
     IReadOnlyList<AutomationFire> Fires, IReadOnlyDictionary<long, AutomationTarget> Targets);
@@ -190,6 +212,13 @@ public static class AutomationExecutor
                 continue;
             }
             cycle.Targets.TryGetValue(candidate.Action.DeviceId, out var target);
+            // Applying an episode's actions again never overrides a manual change made after the episode changed the device.
+            if (fire.AppliedAt?.GetValueOrDefault((candidate.Action.DeviceId, candidate.Action.Operation)) is { } applied && applied != default &&
+                target?.LastManualCommandAt is { } manual && manual > applied)
+            {
+                records.Add(Record(fire, candidate.ActionIndex, candidate.Action, mode, AutomationResult.Skipped, AutomationSkip.ManualChange, null));
+                continue;
+            }
             if (AutomationGuards.ActionSkip(candidate, target, cycle.ManualHoldMinutes, cycle.Now) is { } skip)
             {
                 records.Add(Record(fire, candidate.ActionIndex, candidate.Action, mode, AutomationResult.Skipped, skip,

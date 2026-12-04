@@ -43,6 +43,8 @@ public sealed class AutomationApiTests(ApiTests.Host host) : IClassFixture<ApiTe
         Assert.Contains("episodes:3:5", FakeAutomations.Calls);
         Assert.Contains("\"restore\":\"restorePrevious\"", episodes);
         Assert.Equal(HttpStatusCode.OK, (await viewer.GetAsync("/api/v1/properties/1/automations/templates")).StatusCode);
+        var stats = await viewer.GetStringAsync("/api/v1/properties/1/automations/stats");
+        Assert.Contains("\"estimatedKwh\":3", stats);
         using var pending = Client("viewer", ready: false);
         using var unavailable = await pending.GetAsync("/api/v1/properties/1/automations");
         Assert.Equal(HttpStatusCode.ServiceUnavailable, unavailable.StatusCode);
@@ -118,6 +120,18 @@ public sealed class AutomationApiTests(ApiTests.Host host) : IClassFixture<ApiTe
         }
         public Task<IReadOnlyList<AutomationRuleInput>?> TemplatesAsync(string user, long property, CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<AutomationRuleInput>?>([]);
+        public Task<IReadOnlyList<AutomationRuleStats>?> StatsAsync(string user, long property, CancellationToken ct)
+        {
+            Calls.Add("stats");
+            var period = new AutomationStatsPeriod(DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddDays(1), 2, 1.5, 3);
+            return Task.FromResult<IReadOnlyList<AutomationRuleStats>?>([new AutomationRuleStats(4, "Излишък", "solar-surplus-episode",
+                AutomationMode.Simulate, period, period)]);
+        }
+        public Task<ManagementResult> SetLocationAsync(string user, long property, AutomationLocationRequest request, CancellationToken ct)
+        {
+            Calls.Add($"location:{request.Latitude}:{request.Longitude}");
+            return Task.FromResult(ManagementResult.Done(property));
+        }
         public Task<ManagementResult> CreateAsync(string user, long property, AutomationRuleInput input, CancellationToken ct)
         {
             if (input.Name == "forbidden") return Task.FromResult(ManagementResult.Fail(ManagementStatus.Forbidden, "Only managers."));

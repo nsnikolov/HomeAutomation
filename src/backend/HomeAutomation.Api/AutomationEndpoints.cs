@@ -35,6 +35,10 @@ internal static class AutomationEndpoints
             await automations.EpisodesAsync(User(http), propertyId, ruleId, limit ?? 20, ct) is { } episodes ? Results.Ok(episodes) : Results.NotFound());
         routes.MapGet("/templates", async (long propertyId, HttpContext http, IAutomations automations, CancellationToken ct) =>
             await automations.TemplatesAsync(User(http), propertyId, ct) is { } templates ? Results.Ok(templates) : Results.NotFound());
+        routes.MapGet("/stats", async (long propertyId, HttpContext http, IAutomations automations, CancellationToken ct) =>
+            await automations.StatsAsync(User(http), propertyId, ct) is { } stats ? Results.Ok(stats) : Results.NotFound());
+        routes.MapPut("/location", async (long propertyId, AutomationLocationRequest request, HttpContext http, IAutomations automations,
+            CancellationToken ct) => PropertyManagementEndpoints.Result(await automations.SetLocationAsync(User(http), propertyId, request, ct)));
         routes.MapPost("", async (long propertyId, AutomationRuleInput input, HttpContext http, IAutomations automations, CancellationToken ct) =>
             PropertyManagementEndpoints.Result(await automations.CreateAsync(User(http), propertyId, input, ct), created: true));
         routes.MapPost("/examples", async (long propertyId, HttpContext http, IAutomations automations, CancellationToken ct) =>

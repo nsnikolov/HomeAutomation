@@ -107,16 +107,17 @@ public sealed class Migrations(Database database, ILogger<Migrations>? logger = 
     private const string DashboardTilesMigration = ".026_dashboard_tiles.sql";
     private const string AutomationsMigration = ".027_automations.sql";
     private const string AutomationEpisodesMigration = ".028_automation_episodes.sql";
+    private const string AutomationEffectMigration = ".029_automation_effect_check.sql";
     private volatile bool automationsReady;
 
     /// <summary>
-    /// Automation rules need migrations 027 and 028 (episodes), and 021 for incident triggers and failure incidents. Until both are recorded the automation
+    /// Automation rules need migrations 027, 028 (episodes) and 029 (effect checks, windows), and 021 for incident triggers and failure incidents. Until both are recorded the automation
     /// routes answer 503 and the engine waits; other readiness checks ignore them.
     /// </summary>
     public async Task<bool> VerifyAutomationsAsync(CancellationToken ct)
     {
         if (automationsReady) return true;
-        automationsReady = await RecordedAsync([AlertsMigration, AutomationsMigration, AutomationEpisodesMigration], ct);
+        automationsReady = await RecordedAsync([AlertsMigration, AutomationsMigration, AutomationEpisodesMigration, AutomationEffectMigration], ct);
         return automationsReady;
     }
     private bool deviceEnergyReady;
@@ -229,6 +230,7 @@ public sealed class Migrations(Database database, ILogger<Migrations>? logger = 
                 !name.EndsWith(DashboardTilesMigration, StringComparison.Ordinal) &&
                 !name.EndsWith(AutomationsMigration, StringComparison.Ordinal) &&
                 !name.EndsWith(AutomationEpisodesMigration, StringComparison.Ordinal) &&
+                !name.EndsWith(AutomationEffectMigration, StringComparison.Ordinal) &&
                 !ConfigurationMigrations.Contains(name, StringComparer.Ordinal) &&
                 (includeTuya || !name.EndsWith(".005_tuya_cloud.sql", StringComparison.Ordinal)) &&
                 (includeDashboard || !name.EndsWith(".011_monitoring_dashboard.sql", StringComparison.Ordinal)) &&

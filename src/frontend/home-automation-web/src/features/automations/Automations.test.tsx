@@ -56,6 +56,7 @@ function show(node: ReactNode, path = '/properties/1/automations') {
 beforeEach(() => {
   vi.spyOn(automationsApi, 'episodes').mockResolvedValue([])
   vi.spyOn(automationsApi, 'templates').mockResolvedValue([])
+  vi.spyOn(automationsApi, 'stats').mockResolvedValue([])
 })
 afterEach(() => vi.restoreAllMocks())
 
@@ -338,4 +339,77 @@ it('builds an episode rule by hand: end trigger, restore mode per action and val
   fireEvent.click(screen.getByRole('button', { name: 'Запази' }))
   await waitFor(() => expect(create).toHaveBeenCalled())
   expect(create.mock.calls[0]![1]).toMatchObject({ endTrigger: { kind: 'schedule' }, actions: [{ deviceId: 7, restore: 'none' }] })
+})
+
+const surplus: AutomationRuleInput = {
+  ...template, name: 'Излишък от солар → бойлер', templateCode: 'solar-surplus-episode', cooldownMinutes: 30, priority: 10, steps: [],
+  actions: [{ deviceId: 7, operation: 'power', value: 'on', restore: 'restorePrevious', check: { delaySeconds: 180, fallbackPowerWatts: 2000, watches: [
+    { label: 'Внос от мрежата (AC вход)', signals: [voltage.signal], direction: 'rise', maxChangeFraction: 0.5 },
+    { label: 'Разреждане на батерията', signals: [voltage.signal], direction: 'fall', maxChangeFraction: 0.5 },
+  ] } }],
+  notifications: { onStart: false, onEnd: false, onProblem: true }, recoveryLabel: 'край на излишъка',
+  options: { window: { from: '10:00', to: '16:00', sun: true, afterSunriseMinutes: 60, beforeSunsetMinutes: 60 }, yieldTo: ['template:grid-outage-episode'],
+    minActiveMinutes: 20, effectBackoffMinutes: 60 },
+}
+
+it('opens the solar surplus template with its effect check, window, yield and minimum time, and saves the changes', async () => {
+  vi.spyOn(automationsApi, 'overview').mockResolvedValue(overview({ rules: [] }))
+  vi.spyOn(automationsApi, 'devices').mockResolvedValue(devices)
+  vi.spyOn(automationsApi, 'runs').mockResolvedValue([])
+  vi.spyOn(alertsApi, 'catalog').mockResolvedValue([voltage])
+  vi.spyOn(automationsApi, 'templates').mockResolvedValue([template, surplus])
+  vi.spyOn(automationsApi, 'stats').mockResolvedValue([])
+  const create = vi.spyOn(automationsApi, 'create').mockResolvedValue({ id: 14 })
+  show(<AutomationsSection property={property} />, '/properties/1/automations?automationTemplate=solar-surplus')
+  expect(await screen.findByRole('heading', { name: 'Нова автоматизация' })).toBeInTheDocument()
+  expect(screen.getByLabelText('Име')).toHaveValue('Излишък от солар → бойлер')
+  const effect = screen.getByRole('group', { name: 'Проверка на ефекта' })
+  expect(within(effect).getByLabelText('След (мин)')).toHaveValue(3)
+  expect(effect).toHaveTextContent('Внос от мрежата (AC вход) (Growatt master · AC input voltage) не бива да се вдигне с повече от')
+  expect(within(effect).getByLabelText('Разреждане на батерията: % от мощността')).toHaveValue(50)
+  const options = screen.getByRole('group', { name: 'Настройки на епизода' })
+  expect(within(options).getByLabelText(/По слънцето/)).toBeChecked()
+  expect(options).toHaveTextContent('Имотът няма координати')
+  expect(within(options).getByLabelText('Всяко правило „Отпадане на мрежата“ от шаблона')).toBeChecked()
+  expect(within(options).getByLabelText('Минимум включен епизод (мин)')).toHaveValue(20)
+
+  fireEvent.change(within(effect).getByLabelText('Внос от мрежата (AC вход): % от мощността'), { target: { value: '40' } })
+  fireEvent.change(within(options).getByLabelText('Изчакване след неуспешна проверка (мин)'), { target: { value: '90' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Запази' }))
+  await waitFor(() => expect(create).toHaveBeenCalled())
+  expect(create.mock.calls[0]![1]).toMatchObject({
+    name: 'Излишък от солар → бойлер', enabled: false, mode: 'simulate',
+    options: { minActiveMinutes: 20, effectBackoffMinutes: 90, yieldTo: ['template:grid-outage-episode'] },
+    actions: [{ deviceId: 7, value: 'on', check: { delaySeconds: 180, watches: [{ maxChangeFraction: 0.4 }, { maxChangeFraction: 0.5 }] } }],
+  })
+})
+
+it('shows episode statistics, the effect check outcome and the property coordinates', async () => {
+  vi.spyOn(automationsApi, 'overview').mockResolvedValue(overview({ rules: [{ ...rule, ...surplus, id: 3, revision: 1 } as AutomationRuleView] },
+    { latitude: 42.69751, longitude: 23.32415 }))
+  vi.spyOn(automationsApi, 'devices').mockResolvedValue(devices)
+  vi.spyOn(automationsApi, 'runs').mockResolvedValue([])
+  vi.spyOn(alertsApi, 'catalog').mockResolvedValue([voltage])
+  const period = { from: '2026-12-06T22:00:00Z', to: '2026-12-07T22:00:00Z', episodes: 2, hours: 1.5, estimatedKwh: 3 }
+  vi.spyOn(automationsApi, 'stats').mockResolvedValue([{ ruleId: 3, ruleName: surplus.name, templateCode: 'solar-surplus-episode', mode: 'simulate',
+    today: period, week: { ...period, episodes: 5, hours: 4.25, estimatedKwh: 8.5 } }])
+  vi.spyOn(automationsApi, 'episodes').mockResolvedValue([{ ...episode, id: 9, ruleName: surplus.name, status: 'closed', closedAt: '2026-12-04T20:20:00Z',
+    closeReason: 'effectFailed', effectStatus: 'failed', effectDetail: 'Внос от мрежата (AC вход): +1310 W (граница 1200 W)', loadWatts: 2400, entries: [] }])
+  show(<AutomationsSection property={property} />)
+  expect(await screen.findByText('Днес: 2 епизода · 1,5 ч · ~3 kWh; седмица: 5 епизода · 4,3 ч · ~8,5 kWh (симулация)')).toBeInTheDocument()
+  const history = await screen.findByRole('region', { name: 'Епизоди' })
+  expect(history).toHaveTextContent('няма ефект, правилото изчаква')
+  expect(history).toHaveTextContent('Проверката на ефекта не мина: Внос от мрежата (AC вход): +1310 W (граница 1200 W)')
+  expect(history).toHaveTextContent('мощност 2400 W')
+})
+
+it('saves the property coordinates for sun-based windows', async () => {
+  vi.spyOn(automationsApi, 'overview').mockResolvedValue(overview())
+  const save = vi.spyOn(automationsApi, 'setLocation').mockResolvedValue(undefined)
+  show(<AutomationSettings property={property} />)
+  fireEvent.change(await screen.findByLabelText('Географска ширина'), { target: { value: '42,69751' } })
+  fireEvent.change(screen.getByLabelText('Географска дължина'), { target: { value: '23.32415' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Запази координатите' }))
+  await waitFor(() => expect(save).toHaveBeenCalledWith(1, 42.69751, 23.32415))
+  expect(await screen.findByText('Координатите са запазени.')).toBeInTheDocument()
 })

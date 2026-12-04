@@ -50,8 +50,24 @@ public sealed class AutomationEngine(Database database, TimeProvider clock, Tele
         var changed = false;
         var runs = 0;
         IReadOnlyDictionary<long, AutomationTarget>? targets = null;
-        if (advance.Fires.Count > 0 || advance.Restores.Count > 0)
+        if (advance.Fires.Count > 0 || advance.Restores.Count > 0 || advance.Skips.Count > 0)
             targets = (await AutomationTargetReader.LoadAsync(db, null, property, controls, ct)).ToDictionary(target => target.DeviceId);
+        if (advance.Skips.Count > 0)
+        {
+            // A start that the rule's gates held back (window, yield, back-off, cooldown) is recorded once, when the start condition fired.
+            await using var tx = await db.BeginTransactionAsync(CancellationToken.None);
+            foreach (var (fire, reason, detail) in advance.Skips)
+            {
+                var fireId = Guid.NewGuid().ToString("N");
+                foreach (var (action, index) in fire.Actions.Select((action, index) => (action, index)))
+                    await InsertRunAsync(db, tx, property, new AutomationRunRecord(fire, fireId, index, action,
+                        targets!.TryGetValue(action.DeviceId, out var target) ? target.Name : $"Device {action.DeviceId}",
+                        AutomationGuards.Effective(fire.Mode, advance.Settings.Live, advance.Settings.Stopped), AutomationResult.Skipped, reason, detail, null),
+                        now, CancellationToken.None);
+            }
+            await tx.CommitAsync(CancellationToken.None);
+            runs += advance.Skips.Sum(skip => skip.Fire.Actions.Count);
+        }
         if (advance.Fires.Count > 0)
         {
             var limits = await LimitsAsync(db, advance.Fires.Select(fire => fire.RuleId).Distinct().ToArray(), now, ct);
@@ -69,6 +85,16 @@ public sealed class AutomationEngine(Database database, TimeProvider clock, Tele
                 var fire = start.First().Fire;
                 var settings = await EpisodeSettingsAsync(db, tx, fire.RuleId, CancellationToken.None);
                 var applied = start.Where(record => record.Applied).ToArray();
+                if (applied.Length == 0)
+                {
+                    // Every start action was skipped (for example a manual command still has priority): the episode closes at once without an
+                    // incident, and the rule tries again after its cooldown, at least 10 minutes later.
+                    await db.ExecuteAsync(Query("""
+                        UPDATE automation_episodes SET status = 'closed', closed_at_utc = @now, close_reason = 'notStarted',
+                            effect_status = IF(effect_status IS NULL, NULL, 'skipped') WHERE id = @episode
+                        """, CancellationToken.None, new { now = now.UtcDateTime, episode = start.Key }, tx));
+                    continue;
+                }
                 notifications.AddRange(await AutomationIncidents.EpisodeStartedAsync(db, tx, property, fire.RuleId, fire.RuleName,
                     applied.FirstOrDefault()?.Mode ?? AutomationMode.Simulate, ChangeSummary(applied), settings.Notifications.OnStart, now, CancellationToken.None));
                 changed = true;
@@ -99,15 +125,22 @@ public sealed class AutomationEngine(Database database, TimeProvider clock, Tele
 
         var followUp = await FollowUpAsync(db, property, controls, now, ct);
         notifications.AddRange(followUp.Notifications);
+        notifications.AddRange(advance.Notifications);
         return new AutomationCycleResult(property, runs, changed || followUp.Changed || advance.Changed, notifications);
     }
 
-    private sealed record Advance(List<AutomationFire> Fires, AutomationStore.SettingsRow Settings, List<long> Restores, bool Changed);
+    private sealed record Advance(List<AutomationFire> Fires, AutomationStore.SettingsRow Settings, List<long> Restores, bool Changed,
+        List<(AutomationFire Fire, string Reason, string? Detail)> Skips, List<long> Notifications);
 
     private sealed record TriggerStep(StateUpdate Next, AutomationTriggerDetail? Fired, bool Fresh)
     {
         public bool Latched => Next.Phase is "active" or "recovering";
+        public bool Holds => Latched && Next.Truth == "true";
     }
+
+    /// <summary>The condition an effect watch reads: the sum of its signals, fresh within 15 minutes.</summary>
+    internal static RuleCondition WatchCondition(EffectWatch watch) =>
+        new("effect", watch.Signals, SignalAggregation.Sum, ConditionOperator.GreaterThan, 0, FreshnessSeconds: 900);
 
     /// <summary>Phase 1: advances every trigger under the property lock, opens, ends and resumes episodes, and returns what fired.</summary>
     private async Task<Advance> AdvanceAsync(MySqlConnection db, long property, TimeZoneInfo zone, DateTimeOffset now, CancellationToken ct)
@@ -120,14 +153,16 @@ public sealed class AutomationEngine(Database database, TimeProvider clock, Tele
         var settings = await AutomationStore.SettingsAsync(db, tx, property, ct);
         var fires = new List<AutomationFire>();
         var restores = new List<long>();
+        var skips = new List<(AutomationFire Fire, string Reason, string? Detail)>();
+        var advanceNotifications = new List<long>();
         var changed = false;
         if (settings.Stopped)
         {
             await tx.CommitAsync(ct);
-            return new(fires, settings, restores, false);
+            return new(fires, settings, restores, false, skips, advanceNotifications);
         }
         var rules = (await db.QueryAsync<AutomationStore.RuleRow>(Query(AutomationStore.SelectRules +
-            " WHERE r.property_id = @property AND r.enabled AND r.deleted_at_utc IS NULL ORDER BY r.id", ct, new { property }, tx)))
+            " WHERE r.property_id = @property AND r.enabled AND r.deleted_at_utc IS NULL ORDER BY r.priority DESC, r.id", ct, new { property }, tx)))
             .Select(row => (Row: row, Input: row.Input())).ToArray();
         var states = (await db.QueryAsync<StateRow>(Query("""
             SELECT rule_id AS RuleId, trigger_key AS TriggerKey, revision AS Revision, phase AS Phase, true_since_utc AS TrueSince,
@@ -136,11 +171,22 @@ public sealed class AutomationEngine(Database database, TimeProvider clock, Tele
             FROM automation_rule_state WHERE property_id = @property FOR UPDATE
             """, ct, new { property }, tx))).ToDictionary(row => (row.RuleId, row.TriggerKey));
         var episodes = (await db.QueryAsync<EpisodeRow>(Query("""
-            SELECT id AS Id, rule_id AS RuleId, mode AS Mode, status AS Status, started_at_utc AS StartedAt, fired_steps AS FiredSteps
+            SELECT id AS Id, rule_id AS RuleId, mode AS Mode, status AS Status, started_at_utc AS StartedAt, fired_steps AS FiredSteps,
+                   close_reason AS CloseReason, effect_status AS EffectStatus, effect_due_at_utc AS EffectDueAt, effect_baseline AS EffectBaseline
             FROM automation_episodes WHERE property_id = @property AND status <> 'closed' FOR UPDATE
             """, ct, new { property }, tx))).ToDictionary(row => row.RuleId);
+        // The latest closed episode of each rule, for its cooldown and the back-off after a failed effect check.
+        var closed = (await db.QueryAsync<ClosedRow>(Query("""
+            SELECT e.rule_id AS RuleId, e.closed_at_utc AS ClosedAt, e.end_detected_at_utc AS EndDetectedAt, e.close_reason AS CloseReason
+            FROM automation_episodes e JOIN (SELECT rule_id, MAX(id) AS id FROM automation_episodes WHERE property_id = @property AND status = 'closed'
+                GROUP BY rule_id) last ON last.id = e.id
+            """, ct, new { property }, tx))).ToDictionary(row => row.RuleId);
+        var codes = rules.ToDictionary(rule => rule.Row.Id, rule => rule.Row.TemplateCode);
+        var open = episodes.Keys.ToHashSet();
         var conditions = rules.SelectMany(rule => Triggers(rule.Input).Select(item => item.Trigger.Condition))
-            .OfType<RuleGroup>().SelectMany(AlertSignals.Conditions).ToArray();
+            .OfType<RuleGroup>().SelectMany(AlertSignals.Conditions)
+            .Concat(rules.SelectMany(rule => rule.Input.Actions).Select(action => action.Check).OfType<AutomationEffectCheck>()
+                .SelectMany(check => check.Watches).Select(WatchCondition)).ToArray();
         var read = conditions.Length == 0 ? null : await AlertSignalReader.LoadAsync(db, tx, property, holds, conditions, now, ct);
 
         foreach (var (row, input) in rules)
@@ -157,16 +203,34 @@ public sealed class AutomationEngine(Database database, TimeProvider clock, Tele
                 if (step.Enabled && step.Actions.Count > 0)
                     steps.Add((index, step, await TriggerAsync(row, $"step:{index}", StepTrigger(step))));
             episodes.TryGetValue(row.Id, out var episode);
+            var yieldsTo = open.FirstOrDefault(other => other != row.Id && AutomationRules.YieldsTo(input.Options, other, codes.GetValueOrDefault(other)));
             if (episode is null)
             {
-                if (start.Fired is null) continue;
+                // While the start condition keeps holding on fresh data, an episode can open again once its gates allow it (after the
+                // cooldown or the back-off, inside the window, with no episode it yields to).
+                var reopen = start.Fired is null && start.Holds && start.Fresh;
+                if (start.Fired is null && !reopen) continue;
+                var gate = Gate(row, input, yieldsTo);
+                if (gate is { } held)
+                {
+                    if (start.Fired is not null)
+                        skips.Add((Fire(row, input, input.Trigger, start, "start", 0, input.Actions, null, null, input.Mode), held.Reason, held.Detail));
+                    continue;
+                }
+                var opened = start.Fired ?? new AutomationTriggerDetail("Conditions hold", null, start.Next.InputsObservedAt);
+                start = start with { Fired = opened };
                 var mode = AutomationGuards.Effective(input.Mode, settings.Live, false);
+                var effect = await EffectPlanAsync(input, now);
                 await db.ExecuteAsync(Query("""
-                    INSERT INTO automation_episodes (property_id, rule_id, rule_name, mode, status, started_at_utc, start_detail)
-                    VALUES (@property, @rule, @name, @mode, 'active', @now, @detail)
+                    INSERT INTO automation_episodes (property_id, rule_id, rule_name, mode, status, started_at_utc, start_detail, effect_status,
+                        effect_due_at_utc, effect_baseline, load_watts)
+                    VALUES (@property, @rule, @name, @mode, 'active', @now, @detail, @effectStatus, @effectDue, @effectBaseline, @load)
                     """, ct, new { property, rule = row.Id, name = Truncate(row.Name, 120), mode = AutomationStore.ModeName(mode), now = now.UtcDateTime,
-                        detail = AlertJson.Write(start.Fired) }, tx));
+                        detail = AlertJson.Write(opened), effectStatus = effect.Baselines.Count > 0 ? "pending" : null,
+                        effectDue = effect.Baselines.Count > 0 ? effect.DueAt.UtcDateTime : (DateTime?)null,
+                        effectBaseline = effect.Baselines.Count > 0 ? AlertJson.Write(effect.Baselines) : null, load = effect.LoadWatts }, tx));
                 var id = await db.ExecuteScalarAsync<long>(Query("SELECT LAST_INSERT_ID()", ct, transaction: tx));
+                open.Add(row.Id);
                 var episodeMode = mode == AutomationMode.Simulate ? AutomationMode.Simulate : input.Mode;
                 fires.Add(Fire(row, input, input.Trigger, start, "start", 0, input.Actions, id, null, episodeMode));
                 // A step whose condition already holds when the episode starts fires with it.
@@ -179,36 +243,60 @@ public sealed class AutomationEngine(Database database, TimeProvider clock, Tele
                 continue;
             }
 
-            var baselines = await BaselinesAsync(episode.Id);
+            var snapshots = await SnapshotsAsync(episode.Id);
+            var baselines = snapshots.Where(item => item.Before is not null).ToDictionary(item => (item.Device, item.Operation), item => item.Before!);
+            var appliedAt = snapshots.ToDictionary(item => (item.Device, item.Operation), item => Utc(item.AppliedAt));
             var ruleMode = episode.Mode == "simulate" ? AutomationMode.Simulate : input.Mode;
             var firedSteps = episode.FiredSteps.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(int.Parse).ToHashSet();
             if (episode.Status == "active")
             {
+                // A rule it yields to opened an episode: end now; that rule takes over the devices this one changed.
+                if (yieldsTo != 0)
+                {
+                    await EndAsync(episode.Id, "yielded");
+                    continue;
+                }
+                if (episode.EffectStatus == "pending" && episode.EffectDueAt is { } due && now >= Utc(due))
+                {
+                    var outcome = EffectOutcomeFor(episode, snapshots, now);
+                    if (outcome is { } checkedEffect)
+                    {
+                        await db.ExecuteAsync(Query("UPDATE automation_episodes SET effect_status = @status, effect_detail = @detail WHERE id = @Id", ct,
+                            new { status = checkedEffect.Status, detail = Truncate(checkedEffect.Detail, 300), episode.Id }, tx));
+                        changed = true;
+                        if (checkedEffect.Status == "failed")
+                        {
+                            await EffectFailedAsync(row, input, episode, snapshots, checkedEffect.Detail);
+                            await EndAsync(episode.Id, "effectFailed");
+                            continue;
+                        }
+                    }
+                }
+                var minimum = TimeSpan.FromMinutes(input.Options?.MinActiveMinutes ?? 0);
+                var settled = now - Utc(episode.StartedAt) >= minimum;
                 var ended = input.EndTrigger.Kind == AutomationTriggerKind.Condition
                     ? end.Latched && end.Next.ActiveSince is { } since && since >= Utc(episode.StartedAt)
                     : end.Fired is not null;
-                if (ended)
+                var outside = !AutomationWindows.Inside(input.Options?.Window, now, zone, settings.Latitude, settings.Longitude);
+                if ((ended || outside) && settled)
                 {
-                    await db.ExecuteAsync(Query("""
-                        UPDATE automation_episodes SET status = 'restoring', end_detected_at_utc = @now, restore_next_at_utc = @now WHERE id = @Id
-                        """, ct, new { now = now.UtcDateTime, episode.Id }, tx));
-                    restores.Add(episode.Id);
-                    changed = true;
+                    await EndAsync(episode.Id, ended ? null : "window");
                     continue;
                 }
                 // The start condition cleared and came back before the end condition held: apply the actions again, same snapshot.
                 if (start.Fired is not null)
-                    fires.Add(Fire(row, input, input.Trigger, start, "reapply", 0, input.Actions, episode.Id, baselines, ruleMode));
-                var due = steps.Where(step => step.State.Latched && !firedSteps.Contains(step.Number)).ToArray();
-                foreach (var step in due)
+                    fires.Add(Fire(row, input, input.Trigger, start, "reapply", 0, input.Actions, episode.Id, baselines, ruleMode, appliedAt));
+                var dueSteps = steps.Where(step => step.State.Latched && !firedSteps.Contains(step.Number)).ToArray();
+                foreach (var step in dueSteps)
                     fires.Add(Fire(row, input, StepTrigger(step.Step), step.State with { Fired = new($"Step “{step.Step.Name}”") }, "step", step.Number,
-                        step.Step.Actions, episode.Id, baselines, ruleMode));
-                if (due.Length > 0) await SetStepsAsync(episode.Id, firedSteps.Concat(due.Select(step => step.Number)));
+                        step.Step.Actions, episode.Id, baselines, ruleMode, appliedAt));
+                if (dueSteps.Length > 0) await SetStepsAsync(episode.Id, firedSteps.Concat(dueSteps.Select(step => step.Number)));
                 continue;
             }
 
             // Restoring. The start trigger again (the grid dropped once more): stop restoring, keep the first snapshot, shed the loads again.
-            if (start.Fired is not null)
+            // An episode that ended because its effect check failed, it yielded or its window closed is not resumed.
+            if (start.Fired is not null && yieldsTo == 0 && episode.CloseReason is null)
             {
                 await db.ExecuteAsync(Query("""
                     UPDATE automation_episodes SET status = 'active', end_detected_at_utc = NULL, restore_next_at_utc = NULL,
@@ -218,10 +306,11 @@ public sealed class AutomationEngine(Database database, TimeProvider clock, Tele
                     UPDATE automation_snapshots SET status = 'applied', attempts = 0, next_attempt_at_utc = NULL, command_id = NULL, reason = NULL
                     WHERE episode_id = @Id AND status IN ('restoring', 'retry')
                     """, ct, new { episode.Id }, tx));
-                fires.Add(Fire(row, input, input.Trigger, start, "reapply", 0, input.Actions, episode.Id, baselines, ruleMode));
+                fires.Add(Fire(row, input, input.Trigger, start, "reapply", 0, input.Actions, episode.Id, baselines, ruleMode, appliedAt));
                 foreach (var step in (input.Steps ?? []).Select((step, index) => (Step: step, Number: index + 1))
                              .Where(step => firedSteps.Contains(step.Number) && step.Step.Actions.Count > 0))
-                    fires.Add(Fire(row, input, StepTrigger(step.Step), start, "reapply", step.Number, step.Step.Actions, episode.Id, baselines, ruleMode));
+                    fires.Add(Fire(row, input, StepTrigger(step.Step), start, "reapply", step.Number, step.Step.Actions, episode.Id, baselines, ruleMode,
+                        appliedAt));
                 changed = true;
             }
             else restores.Add(episode.Id);
@@ -244,7 +333,103 @@ public sealed class AutomationEngine(Database database, TimeProvider clock, Tele
         await db.ExecuteAsync(Query("UPDATE automation_evaluation_locks SET last_evaluated_at_utc = @now WHERE property_id = @property", ct,
             new { now = now.UtcDateTime, property }, tx));
         await tx.CommitAsync(ct);
-        return new(fires, settings, restores, changed);
+        return new(fires, settings, restores, changed, skips, advanceNotifications);
+
+        async Task EndAsync(long episodeId, string? reason)
+        {
+            await db.ExecuteAsync(Query("""
+                UPDATE automation_episodes SET status = 'restoring', end_detected_at_utc = @now, restore_next_at_utc = @now,
+                    close_reason = COALESCE(@reason, close_reason) WHERE id = @episodeId
+                """, ct, new { now = now.UtcDateTime, reason, episodeId }, tx));
+            restores.Add(episodeId);
+            changed = true;
+        }
+
+        // Why a new episode may not open now, or null. Readable details go to the run history.
+        (string Reason, string? Detail)? Gate(AutomationStore.RuleRow row, AutomationRuleInput input, long yieldsTo)
+        {
+            var options = input.Options;
+            if (!AutomationWindows.Inside(options?.Window, now, zone, settings.Latitude, settings.Longitude))
+            {
+                var (from, to, sun) = AutomationWindows.For(options!.Window!, now, zone, settings.Latitude, settings.Longitude);
+                return (AutomationSkip.OutsideWindow, $"{(sun ? "Прозорец по слънцето" : "Прозорец")} {TimeZoneInfo.ConvertTime(from, zone):HH:mm}–{TimeZoneInfo.ConvertTime(to, zone):HH:mm}");
+            }
+            if (yieldsTo != 0)
+                return (AutomationSkip.Yielded, rules.FirstOrDefault(rule => rule.Row.Id == yieldsTo).Row?.Name is { } name ? $"Активен епизод „{name}“" : null);
+            if (closed.TryGetValue(row.Id, out var last))
+            {
+                if (last.CloseReason == "effectFailed" && options?.EffectBackoffMinutes is > 0 and var backoff && last.EndDetectedAt is { } failedAt &&
+                    now - Utc(failedAt) < TimeSpan.FromMinutes(backoff))
+                    return (AutomationSkip.Backoff, $"Изчакване {backoff} мин след неуспешна проверка на ефекта");
+                var wait = last.CloseReason == "notStarted" ? Math.Max(input.CooldownMinutes, 10) : input.CooldownMinutes;
+                if (wait > 0 && last.ClosedAt is { } closedAt && now - Utc(closedAt) < TimeSpan.FromMinutes(wait))
+                    return (AutomationSkip.Cooldown, $"Cooldown of {wait} min");
+            }
+            return null;
+        }
+
+        // Before an episode starts: each effect check's watches with their current sums and limits, and the load power.
+        async Task<(List<EffectBaseline> Baselines, DateTimeOffset DueAt, double? LoadWatts)> EffectPlanAsync(AutomationRuleInput input, DateTimeOffset at)
+        {
+            var baselinesPlan = new List<EffectBaseline>();
+            var delay = 0;
+            double? load = null;
+            foreach (var (action, index) in input.Actions.Select((action, index) => (action, index)))
+            {
+                if (action is not { Operation: AutomationOperations.Power, Value: "on" }) continue;
+                var power = await DevicePowerAsync(db, tx, action.DeviceId, at, ct) ?? action.Check?.FallbackPowerWatts;
+                if (power is { } watts) load = (load ?? 0) + watts;
+                if (action.Check is not { } check) continue;
+                delay = Math.Max(delay, check.DelaySeconds);
+                foreach (var watch in check.Watches)
+                {
+                    var reading = WatchReading(read!, watch, at);
+                    baselinesPlan.Add(new EffectBaseline(index, action.DeviceId, watch.Label, watch.Signals, watch.Direction, reading.Sum,
+                        EffectChecks.Limit(watch, power ?? check.FallbackPowerWatts), Telemetry.Unit(watch.Signals[0].Metric!.Value)));
+                }
+            }
+            return (baselinesPlan, at + TimeSpan.FromSeconds(delay), load);
+        }
+
+        (string Status, string Detail)? EffectOutcomeFor(EpisodeRow episode, IReadOnlyList<SnapshotRef> snapshots, DateTimeOffset at)
+        {
+            var plan = AlertJson.Read<EffectBaseline[]>(episode.EffectBaseline) ?? [];
+            var device = plan.FirstOrDefault()?.DeviceId;
+            var applied = snapshots.FirstOrDefault(item => item.Device == device && item.Operation == AutomationOperations.Power);
+            if (plan.Length == 0 || applied is null) return ("skipped", "Действието не беше изпълнено, затова няма какво да се провери.");
+            var (outcome, detail) = EffectChecks.Evaluate(plan, baseline => WatchReading(read!, new EffectWatch(baseline.Label, baseline.Signals,
+                baseline.Direction, baseline.Limit), at), Utc(applied.AppliedAt), Utc(episode.EffectDueAt!.Value), at);
+            return outcome switch
+            {
+                EffectOutcome.Passed => ("passed", detail),
+                EffectOutcome.Failed => ("failed", detail),
+                _ => null,
+            };
+        }
+
+        // The failed check is recorded in the run history and reported; the episode then restores its changes.
+        async Task EffectFailedAsync(AutomationStore.RuleRow row, AutomationRuleInput input, EpisodeRow episode, IReadOnlyList<SnapshotRef> snapshots,
+            string detail)
+        {
+            var mode = episode.Mode == "live" ? "live" : "simulate";
+            var fireId = Guid.NewGuid().ToString("N");
+            foreach (var item in snapshots.Where(item => item.Operation == AutomationOperations.Power).Take(AutomationLimits.MaxActions))
+                await db.ExecuteAsync(Query("""
+                    INSERT INTO automation_runs (property_id, rule_id, rule_revision, rule_name, fire_id, occurred_at_utc, trigger_kind, trigger_detail,
+                        action_index, device_id, device_name, operation, value, mode, result, reason, reason_detail, command_id, resolved_at_utc, episode_id, phase)
+                    VALUES (@property, @rule, @revision, @name, @fireId, @now, @kind, @triggerDetail, 0, @Device, @DeviceName, @Operation, @Applied, @mode,
+                        'skipped', @reason, @detail, NULL, @now, @episodeId, 'check')
+                    """, ct, new
+                {
+                    property, rule = row.Id, revision = row.Revision, name = Truncate(row.Name, 120), fireId, now = now.UtcDateTime,
+                    kind = Lower(input.Trigger.Kind.ToString()), triggerDetail = AlertJson.Write(new AutomationTriggerDetail("Effect check")), item.Device,
+                    item.DeviceName, item.Operation, item.Applied, mode, reason = AutomationSkip.EffectCheckFailed, detail = Truncate(detail, 300),
+                    episodeId = episode.Id,
+                }, tx));
+            var policy = input.Notifications ?? new EpisodeNotifications();
+            advanceNotifications.AddRange(await AutomationIncidents.EffectFailedAsync(db, tx, property, row.Id, row.Name, detail,
+                input.Options?.EffectBackoffMinutes ?? 0, policy.OnProblem, now, ct));
+        }
 
         async Task<TriggerStep> TriggerAsync(AutomationStore.RuleRow row, string key, AutomationTrigger trigger)
         {
@@ -267,12 +452,10 @@ public sealed class AutomationEngine(Database database, TimeProvider clock, Tele
                         Phase = Lower(state.Phase.ToString()), Truth = Lower(evaluation.Result.ToString()), TrueSince = state.TrueSince, FalseSince = state.FalseSince,
                         ActiveSince = state.ActiveSince, InputsObservedAt = state.InputsObservedAt, Evidence = AlertJson.Write(evaluation.Conditions),
                     };
+                    // Any stale, missing or invalid input blocks the action, even when an OR group became true through another signal.
+                    fresh = evaluation.Conditions.SelectMany(condition => condition.Signals).All(signal => signal.Quality == SignalQuality.Fresh);
                     if (transition == RuleTransition.Activated)
-                    {
-                        // Any stale, missing or invalid input blocks the action, even when an OR group became true through another signal.
-                        fresh = evaluation.Conditions.SelectMany(condition => condition.Signals).All(signal => signal.Quality == SignalQuality.Fresh);
                         fired = new AutomationTriggerDetail("Conditions held", evaluation.Conditions, evaluation.NewestObservation);
-                    }
                     break;
                 }
                 case AutomationTriggerKind.Incident:
@@ -325,10 +508,12 @@ public sealed class AutomationEngine(Database database, TimeProvider clock, Tele
             "UPDATE automation_episodes SET fired_steps = @steps WHERE id = @episode", ct,
             new { episode, steps = string.Join(",", numbers.Distinct().Order()) }, tx));
 
-        async Task<IReadOnlyDictionary<(long Device, string Operation), string>> BaselinesAsync(long episode) =>
-            (await db.QueryAsync<(long Device, string Operation, string? Before)>(Query(
-                "SELECT device_id, operation, before_value FROM automation_snapshots WHERE episode_id = @episode", ct, new { episode }, tx)))
-            .Where(row => row.Before is not null).ToDictionary(row => (row.Device, row.Operation), row => row.Before!);
+        async Task<IReadOnlyList<SnapshotRef>> SnapshotsAsync(long episode) =>
+            (await db.QueryAsync<SnapshotRef>(Query("""
+                SELECT device_id AS Device, device_name AS DeviceName, operation AS Operation, before_value AS `Before`, applied_value AS Applied,
+                       applied_at_utc AS AppliedAt, status AS Status
+                FROM automation_snapshots WHERE episode_id = @episode
+                """, ct, new { episode }, tx))).ToArray();
     }
 
     private static IEnumerable<(string Key, AutomationTrigger Trigger)> Triggers(AutomationRuleInput input)
@@ -345,9 +530,40 @@ public sealed class AutomationEngine(Database database, TimeProvider clock, Tele
         new(AutomationTriggerKind.Condition, step.Condition, step.HoldSeconds, RecoverySeconds: 60);
 
     private static AutomationFire Fire(AutomationStore.RuleRow row, AutomationRuleInput input, AutomationTrigger trigger, TriggerStep step, string phase,
-        int stage, IReadOnlyList<AutomationAction> actions, long? episode, IReadOnlyDictionary<(long, string), string>? baselines, AutomationMode mode) =>
+        int stage, IReadOnlyList<AutomationAction> actions, long? episode, IReadOnlyDictionary<(long, string), string>? baselines, AutomationMode mode,
+        IReadOnlyDictionary<(long, string), DateTimeOffset>? appliedAt = null) =>
         new(row.Id, row.Revision, row.Name, input.Priority, mode, trigger.Kind, step.Fired ?? new("Conditions held"), step.Fresh, actions,
-            new AutomationRuleLimits(input.CooldownMinutes, input.MaxRunsPerHour, null, 0), phase, stage, episode, baselines);
+            // Episode rules keep their cooldown between episodes (checked when an episode opens); only single rules use it per firing.
+            new AutomationRuleLimits(input.EndTrigger is null ? input.CooldownMinutes : 0, input.MaxRunsPerHour, null, 0), phase, stage, episode, baselines,
+            appliedAt);
+
+    /// <summary>The current sum of a watch's signals and its oldest reading; no sum when any reading is unavailable, missing, stale or invalid.</summary>
+    private static EffectReading WatchReading(Func<RuleCondition, SignalRef, SignalReading> read, EffectWatch watch, DateTimeOffset now)
+    {
+        var condition = WatchCondition(watch);
+        double sum = 0;
+        DateTimeOffset? oldest = null;
+        foreach (var signal in watch.Signals)
+        {
+            var reading = read(condition, signal);
+            if (reading.Unavailable is not null || reading.ObservedAt is not { } observed || reading.Number is not { } number || !double.IsFinite(number) ||
+                observed > now + AlertLimits.FutureTolerance || now - observed > TimeSpan.FromSeconds(condition.FreshnessSeconds))
+                return new EffectReading(null, null);
+            sum += number;
+            if (oldest is null || observed < oldest) oldest = observed;
+        }
+        return new EffectReading(sum, oldest);
+    }
+
+    /// <summary>The device's power while on: its latest active power reading of at least 50 W in the last 30 days.</summary>
+    internal static Task<double?> DevicePowerAsync(MySqlConnection db, MySqlTransaction? tx, long device, DateTimeOffset now, CancellationToken ct) =>
+        db.ExecuteScalarAsync<double?>(Query("""
+            SELECT s.numeric_value FROM telemetry_samples s JOIN telemetry_series ts ON ts.id = s.series_id
+            JOIN device_endpoints e ON e.id = ts.endpoint_id
+            WHERE e.device_id = @device AND ts.metric = 'ActivePower' AND s.numeric_value >= 50 AND s.observed_at_utc >= @since
+              AND s.observed_at_utc <= @now
+            ORDER BY s.observed_at_utc DESC LIMIT 1
+            """, ct, new { device, since = (now - TimeSpan.FromDays(30)).UtcDateTime, now = now.UtcDateTime }, tx));
 
     /// <summary>
     /// Phase 3: one restore step for an ending episode, under the property lock so concurrent evaluations never restore a device twice.
@@ -439,6 +655,24 @@ public sealed class AutomationEngine(Database database, TimeProvider clock, Tele
         var episode = record.Fire.EpisodeId!.Value;
         var sequence = await db.ExecuteScalarAsync<int>(Query(
             "SELECT COALESCE(MAX(sequence), 0) + 1 FROM automation_snapshots WHERE episode_id = @episode", ct, new { episode }, tx));
+        var before = record.Before;
+        // Another open episode already changed this device (for example the surplus rule switched the boiler on and the grid outage rule now
+        // switches it off): this episode takes the device over with that episode's value before, and the other episode leaves it alone.
+        var owner = await db.QuerySingleOrDefaultAsync<(long Id, string? Before)?>(Query("""
+            SELECT s.id, s.before_value FROM automation_snapshots s JOIN automation_episodes e ON e.id = s.episode_id
+            WHERE e.property_id = @property AND e.status <> 'closed' AND s.episode_id <> @episode AND s.device_id = @device AND s.operation = @operation
+              AND s.status IN ('applied', 'retry', 'restoring')
+              AND NOT EXISTS (SELECT 1 FROM automation_snapshots mine WHERE mine.episode_id = @episode AND mine.device_id = @device
+                              AND mine.operation = @operation)
+            ORDER BY s.id LIMIT 1 FOR UPDATE
+            """, ct, new { property, episode, device = record.Action.DeviceId, operation = record.Action.Operation }, tx));
+        if (owner is { } previous)
+        {
+            before = previous.Before;
+            await db.ExecuteAsync(Query("""
+                UPDATE automation_snapshots SET status = 'kept', reason = @reason, next_attempt_at_utc = NULL WHERE id = @Id
+                """, ct, new { reason = AutomationSkip.TakenOver, previous.Id }, tx));
+        }
         await db.ExecuteAsync(Query("""
             INSERT INTO automation_snapshots (episode_id, property_id, rule_id, device_id, device_name, operation, stage, sequence, before_value,
                 applied_value, applied_at_utc, restore_mode, restore_value, status)
@@ -449,7 +683,7 @@ public sealed class AutomationEngine(Database database, TimeProvider clock, Tele
             """, ct, new
         {
             episode, property, rule = record.Fire.RuleId, device = record.Action.DeviceId, name = Truncate(record.DeviceName, 160),
-            operation = record.Action.Operation, stage = record.Fire.Stage, sequence, before = record.Before, applied = record.Action.Value,
+            operation = record.Action.Operation, stage = record.Fire.Stage, sequence, before, applied = record.Action.Value,
             now = now.UtcDateTime, restore = Lower(record.Action.Restore.ToString()), restoreValue = record.Action.RestoreValue,
         }, tx));
     }
@@ -512,6 +746,7 @@ public sealed class AutomationEngine(Database database, TimeProvider clock, Tele
         var rows = await db.QueryAsync<(long Rule, DateTime? LastRun, long Runs)>(Query("""
             SELECT rule_id, MAX(occurred_at_utc), COUNT(DISTINCT CASE WHEN occurred_at_utc >= @hour THEN fire_id END)
             FROM automation_runs WHERE rule_id IN @rules AND result IN ('would_run', 'sent', 'confirmed', 'failed') AND occurred_at_utc >= @since
+              AND phase NOT IN ('restore', 'check')
             GROUP BY rule_id
             """, ct, new { rules, hour = (now - TimeSpan.FromHours(1)).UtcDateTime, since = (now - TimeSpan.FromDays(2)).UtcDateTime }));
         return rows.ToDictionary(row => row.Rule, row => (Utc(row.LastRun), (int)row.Runs));
@@ -584,7 +819,10 @@ public sealed class AutomationEngine(Database database, TimeProvider clock, Tele
         DateTimeOffset? InputsObservedAt, DateTimeOffset? ScheduleSlot, long? IncidentEventId, DateTimeOffset? LastFiredAt, string? Evidence);
     private sealed record IncidentEventRow(long Id, long IncidentId, DateTime OccurredAt, string Title);
     private sealed record OpenRun(long Id, long RuleId, string RuleName, string DeviceName, string? CommandId, DateTime OccurredAt, string Provider);
-    private sealed record EpisodeRow(long Id, long RuleId, string Mode, string Status, DateTime StartedAt, string FiredSteps);
+    private sealed record EpisodeRow(long Id, long RuleId, string Mode, string Status, DateTime StartedAt, string FiredSteps, string? CloseReason,
+        string? EffectStatus, DateTime? EffectDueAt, string? EffectBaseline);
+    private sealed record ClosedRow(long RuleId, DateTime? ClosedAt, DateTime? EndDetectedAt, string? CloseReason);
+    private sealed record SnapshotRef(long Device, string DeviceName, string Operation, string? Before, string Applied, DateTime AppliedAt, string Status);
     private sealed record RestoringRow(long Id, long RuleId, string RuleName, string Mode, string Status, DateTime? NextAt, string RuleMode, int Revision,
         long StepSeconds, string? Notifications, string? EndTrigger);
     private sealed record SnapshotRow(long Id, long DeviceId, string DeviceName, string Operation, long Stage, int Sequence, string? Before, string Applied,
@@ -688,6 +926,22 @@ internal static class AutomationIncidents
             AlertJson.Write(new IncidentEventDetail(ruleName, null, title)), now, ct);
         return notify ? [await NotifyAsync(db, tx, property, open, eventId, NotificationKind.Escalated, AlertSeverity.Warning, title,
             $"{ruleName}: {device} не беше върнато след {AutomationLimits.MaxRestoreAttempts} опита. Провери устройството.", now, ct)] : [];
+    }
+
+    /// <summary>An effect check failed: the episode ends at once and the rule waits for its back-off.</summary>
+    public static async Task<IReadOnlyList<long>> EffectFailedAsync(MySqlConnection db, MySqlTransaction tx, long property, long rule, string ruleName,
+        string detail, int backoffMinutes, bool notify, DateTimeOffset now, CancellationToken ct)
+    {
+        var key = EpisodeFamily(rule);
+        var incident = await db.ExecuteScalarAsync<long?>(Query(
+            "SELECT id FROM alert_incidents WHERE property_id = @property AND correlation_key = @key AND status = 'active' FOR UPDATE", ct,
+            new { property, key }, tx));
+        if (incident is not { } open) return [];
+        var title = Truncate($"{ruleName}: няма ефект", 120);
+        var body = $"Проверката на ефекта не мина ({detail}). Промените се връщат, правилото изчаква {backoffMinutes} мин.";
+        var eventId = await EventAsync(db, tx, open, property, "automationFailed", null, "warning",
+            AlertJson.Write(new IncidentEventDetail(ruleName, null, body)), now, ct);
+        return notify ? [await NotifyAsync(db, tx, property, open, eventId, NotificationKind.Escalated, AlertSeverity.Warning, title, body, now, ct)] : [];
     }
 
     /// <summary>An episode ended: the incident resolves with a summary of what was restored.</summary>

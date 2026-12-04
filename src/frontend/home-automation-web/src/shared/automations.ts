@@ -1,6 +1,6 @@
 // Automation rules (stage 1): trigger + safeguards + device actions. Simulation is the default; nothing here sends a device command
 // directly. Commands are sent only by the server, in live mode, after every safeguard passes.
-import type { ConditionEvidence, RuleGroup, RulePhase, Truth } from './alerts'
+import type { ConditionEvidence, RuleGroup, RulePhase, SignalRef, Truth } from './alerts'
 
 export type AutomationMode = 'simulate' | 'live'
 export type AutomationTriggerKind = 'condition' | 'incident' | 'schedule'
@@ -15,23 +15,39 @@ export type AutomationTrigger = {
   kind: AutomationTriggerKind; condition?: RuleGroup | null; holdSeconds?: number; recoverySeconds?: number
   incidentFamily?: string | null; incidentEdge?: IncidentEdge | null; schedule?: AutomationSchedule | null
 }
+export type EffectWatch = {
+  label: string; signals: SignalRef[]; direction: 'rise' | 'fall'; maxChange?: number | null; maxChangeFraction?: number | null
+}
+/** After delaySeconds the watched sums are compared with their values before the episode; too large a change ends the episode. */
+export type AutomationEffectCheck = { delaySeconds: number; watches: EffectWatch[]; fallbackPowerWatts: number }
 export type AutomationAction = {
   deviceId: number; operation: Operation; value: string; restore?: RestoreMode; restoreValue?: string | null; relative?: boolean
+  check?: AutomationEffectCheck | null
 }
+export type AutomationWindow = { from: string; to: string; sun: boolean; afterSunriseMinutes: number; beforeSunsetMinutes: number }
+export type EpisodeOptions = { window?: AutomationWindow | null; yieldTo?: string[] | null; minActiveMinutes: number; effectBackoffMinutes: number }
 export type AutomationStep = { name: string; enabled: boolean; condition: RuleGroup; holdSeconds: number; actions: AutomationAction[] }
 export type EpisodeNotifications = { onStart: boolean; onEnd: boolean; onProblem: boolean }
 export type AutomationRuleInput = {
   name: string; description?: string | null; enabled: boolean; mode: AutomationMode; trigger: AutomationTrigger; actions: AutomationAction[]
   cooldownMinutes: number; maxRunsPerHour: number; priority: number; templateCode?: string | null; expectedRevision?: number | null
   endTrigger?: AutomationTrigger | null; steps?: AutomationStep[] | null; restoreStepSeconds?: number; notifications?: EpisodeNotifications | null
-  recoveryLabel?: string | null
+  recoveryLabel?: string | null; options?: EpisodeOptions | null
 }
 export type AutomationRuleView = Omit<AutomationRuleInput, 'expectedRevision'> & {
   id: number; propertyId: number; effectiveMode: AutomationMode; revision: number; createdAt: string; updatedAt: string
   status: { phase: RulePhase; result: Truth; lastEvaluatedAt: string | null; lastFiredAt: string | null }
   warnings: string[]
 }
-export type AutomationSettings = { live: boolean; stopped: boolean; stoppedAt: string | null; manualHoldMinutes: number }
+export type AutomationSettings = {
+  live: boolean; stopped: boolean; stoppedAt: string | null; manualHoldMinutes: number; latitude?: number | null; longitude?: number | null
+}
+export type AutomationStatsPeriod = { from: string; to: string; episodes: number; hours: number; estimatedKwh: number | null }
+export type AutomationRuleStats = {
+  ruleId: number; ruleName: string; templateCode: string | null; mode: AutomationMode; today: AutomationStatsPeriod; week: AutomationStatsPeriod
+}
+export type EffectStatus = 'pending' | 'passed' | 'failed' | 'skipped'
+export const templateCodes = { gridOutage: 'grid-outage-episode', solarSurplus: 'solar-surplus-episode' } as const
 export type AutomationOverview = {
   canManage: boolean; isOwner: boolean; settings: AutomationSettings; rules: AutomationRuleView[]
   incidentFamilies: { key: string; label: string }[]; episodes?: AutomationEpisode[] | null
@@ -45,7 +61,8 @@ export type EpisodeEntry = {
 export type AutomationEpisode = {
   id: number; ruleId: number; ruleName: string; mode: AutomationMode; status: 'active' | 'restoring' | 'closed'; startedAt: string
   endDetectedAt: string | null; closedAt: string | null; closeReason: string | null; interruptions: number; recoveryLabel: string | null
-  endHoldSeconds: number; entries: EpisodeEntry[]
+  endHoldSeconds: number; entries: EpisodeEntry[]; effectStatus?: EffectStatus | null; effectDueAt?: string | null; effectDetail?: string | null
+  loadWatts?: number | null
 }
 export type AutomationCapability = { operation: Operation; values: string[]; range: { min: number; max: number; step: number } | null }
 export type AutomationTarget = {
@@ -109,6 +126,9 @@ export const automationsApi = {
   },
   episodes: (property: number, signal?: AbortSignal) => call<AutomationEpisode[]>(`${base(property)}/episodes?limit=10`, { signal }),
   templates: (property: number, signal?: AbortSignal) => call<AutomationRuleInput[]>(`${base(property)}/templates`, { signal }),
+  stats: (property: number, signal?: AbortSignal) => call<AutomationRuleStats[]>(`${base(property)}/stats`, { signal }),
+  setLocation: (property: number, latitude: number | null, longitude: number | null) =>
+    send<void>(`${base(property)}/location`, 'PUT', { latitude, longitude }),
   create: (property: number, input: AutomationRuleInput) => send<{ id: number }>(base(property), 'POST', input),
   update: (property: number, rule: number, input: AutomationRuleInput) => send<void>(`${base(property)}/${rule}`, 'PUT', input),
   setEnabled: (property: number, rule: number, enabled: boolean, expectedRevision: number) =>
@@ -141,7 +161,19 @@ export const snapshotLabels: Record<SnapshotStatus, string> = {
   not_restored: 'Не е върнато', failed: 'Неуспешно връщане',
 }
 
-export const phaseLabels: Record<string, string> = { single: '', start: 'Начало', step: 'Стъпка', reapply: 'Повторно', restore: 'Връщане' }
+export const phaseLabels: Record<string, string> = {
+  single: '', start: 'Начало', step: 'Стъпка', reapply: 'Повторно', restore: 'Връщане', check: 'Проверка на ефекта',
+}
+
+export const effectLabels: Record<EffectStatus, string> = {
+  pending: 'Проверка на ефекта предстои', passed: 'Проверката на ефекта мина', failed: 'Проверката на ефекта не мина', skipped: 'Без проверка на ефекта',
+}
+
+/** Why an episode ended, when it was not the end trigger. */
+export const closeReasonLabels: Record<string, string> = {
+  ruleDisabled: 'правилото е изключено', effectFailed: 'няма ефект, правилото изчаква', yielded: 'поето от друго правило',
+  window: 'извън часовия прозорец', notStarted: 'не започна: всички действия бяха пропуснати',
+}
 
 /** Readable reasons for skipped and failed actions; unknown codes are shown as they are. */
 export const reasonLabels: Record<string, string> = {
@@ -169,6 +201,11 @@ export const reasonLabels: Record<string, string> = {
   restoreNone: 'Настроено да не се връща',
   restoreFailed: 'Не беше върнато след 3 опита',
   noBaseline: 'Няма текуща цел, от която да се изчисли',
+  effectCheckFailed: 'Проверката на ефекта не мина',
+  backoff: 'Изчакване след неуспешна проверка на ефекта',
+  takenOver: 'Поето от друг епизод',
+  yielded: 'Друг епизод има предимство',
+  outsideWindow: 'Извън часовия прозорец',
 }
 
 export const weekdays: { value: Weekday; label: string }[] = [

@@ -105,6 +105,69 @@ internal static class AutomationTemplates
             RestoreStepSeconds: AutomationLimits.DefaultRestoreStepSeconds, Notifications: new EpisodeNotifications(), RecoveryLabel: "стабилна мрежа");
     }
 
+    public const string SolarSurplusEpisodeCode = "solar-surplus-episode";
+    public const double SurplusImportWatts = 150;
+    public const double SurplusDischargeWatts = 150;
+    public const double SurplusEndWatts = 300;
+    public const double DefaultBoilerWatts = 2000;
+
+    /// <summary>
+    /// “Излишък от солар → бойлер”: the boiler takes surplus PV that a full battery would otherwise curtail. Start (all, 10 minutes, fresh data):
+    /// battery at least 95%, the boiler off, AC input below 150 W on all inverters together and the battery discharging at most 150 W, inside the
+    /// window (sunrise + 1 h .. sunset − 1 h with coordinates, otherwise 10:00–16:00) and with no “Отпадане на мрежата” episode. Action: Boiler on,
+    /// restored to off, with an effect check after 3 minutes that fails when AC input rose, or battery discharge grew, by more than half the boiler's
+    /// power (SUB covers a missing surplus from the grid, SBU from the battery). End (any, 5 minutes): battery below 90%, discharge above 300 W or
+    /// AC input above 300 W; also when the window closes or a grid outage episode starts (which takes the boiler over). At least 20 minutes on,
+    /// 30 minutes between episodes, 60 minutes after a failed check. A disabled simulation draft; device settings are never touched.
+    /// </summary>
+    public static AutomationRuleInput? SolarSurplusEpisode(IReadOnlyList<SignalCatalogEntry> catalog, IReadOnlyList<AutomationTarget> targets)
+    {
+        if (Find(targets, "boiler", "бойлер") is not { } boiler) return null;
+        var battery = Measurements(catalog, Metric.BatterySoc).FirstOrDefault();
+        var input = Measurements(catalog, Metric.AcInputPower).Where(entry => entry.DeviceId is not null).ToArray();
+        var flow = Measurements(catalog, Metric.BatteryPower).Where(entry => entry.DeviceId is not null).ToArray();
+        if (battery is null || input.Length == 0 || flow.Length == 0) return null;
+        var freshness = input.Concat(flow).Append(battery).Max(entry => entry.SuggestedFreshnessSeconds);
+        var inputSignals = input.Select(entry => entry.Signal).ToArray();
+        var flowSignals = flow.Select(entry => entry.Signal).ToArray();
+        RuleCondition Sum(string id, SignalRef[] signals, ConditionOperator op, double watts) =>
+            new(id, signals, signals.Length == 1 ? SignalAggregation.Single : SignalAggregation.Sum, op, watts, Unit: "W", FreshnessSeconds: freshness);
+
+        var start = new List<RuleCondition>
+        {
+            new("c1", [battery.Signal], SignalAggregation.Single, ConditionOperator.GreaterThanOrEqual, 95, Unit: "%", FreshnessSeconds: freshness),
+            Sum("c2", inputSignals, ConditionOperator.LessThan, SurplusImportWatts),
+            // Battery power is positive while charging, so discharge of at most 150 W is a value of at least −150 W.
+            Sum("c3", flowSignals, ConditionOperator.GreaterThanOrEqual, -SurplusDischargeWatts),
+        };
+        if (catalog.FirstOrDefault(entry => entry.Signal is { Kind: SignalKind.Measurement, Metric: Metric.SwitchOn } signal && signal.DeviceId == boiler.DeviceId)
+            is { } relay)
+            start.Add(new RuleCondition("c4", [relay.Signal], SignalAggregation.Single, ConditionOperator.IsFalse,
+                FreshnessSeconds: Math.Max(freshness, relay.SuggestedFreshnessSeconds)));
+        var end = new RuleGroup(LogicalOperator.Or,
+        [
+            new RuleNode(new RuleCondition("e1", [battery.Signal], SignalAggregation.Single, ConditionOperator.LessThan, 90, Unit: "%", FreshnessSeconds: freshness)),
+            new RuleNode(Sum("e2", flowSignals, ConditionOperator.LessThan, -SurplusEndWatts)),
+            new RuleNode(Sum("e3", inputSignals, ConditionOperator.GreaterThan, SurplusEndWatts)),
+        ]);
+        var check = new AutomationEffectCheck(AutomationLimits.DefaultEffectDelaySeconds,
+        [
+            new EffectWatch("Внос от мрежата (AC вход)", inputSignals, EffectDirection.Rise, MaxChangeFraction: 0.5),
+            new EffectWatch("Разреждане на батерията", flowSignals, EffectDirection.Fall, MaxChangeFraction: 0.5),
+        ], DefaultBoilerWatts);
+        return new AutomationRuleInput("Излишък от солар → бойлер",
+            "Включва бойлера, когато батерията е пълна и соларът се ограничава. Проверява след 3 минути дали не тегли от мрежата или батерията.",
+            false, AutomationMode.Simulate,
+            new AutomationTrigger(AutomationTriggerKind.Condition, Group(start.ToArray()), HoldSeconds: 600, RecoverySeconds: 60),
+            [new AutomationAction(boiler.DeviceId, AutomationOperations.Power, "on", RestoreMode.RestorePrevious, Check: check)],
+            CooldownMinutes: 30, MaxRunsPerHour: 2, Priority: 10, TemplateCode: SolarSurplusEpisodeCode,
+            EndTrigger: new AutomationTrigger(AutomationTriggerKind.Condition, end, HoldSeconds: 300, RecoverySeconds: 0),
+            Steps: [], RestoreStepSeconds: AutomationLimits.DefaultRestoreStepSeconds,
+            Notifications: new EpisodeNotifications(OnStart: false, OnEnd: false, OnProblem: true), RecoveryLabel: "край на излишъка",
+            Options: new EpisodeOptions(new AutomationWindow("10:00", "16:00", Sun: true, AfterSunriseMinutes: 60, BeforeSunsetMinutes: 60),
+                [$"template:{GridOutageEpisodeCode}"], MinActiveMinutes: 20, EffectBackoffMinutes: 60));
+    }
+
     private static AutomationTarget? Find(IReadOnlyList<AutomationTarget> targets, params string[] names) =>
         targets.Where(target => target.Eligible && target.Capabilities.Any(capability => capability.Operation == AutomationOperations.Power))
             .FirstOrDefault(target => names.Any(name => target.Name.Contains(name, StringComparison.OrdinalIgnoreCase)));

@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { AutomationApiError, automationKeys, automationsApi } from '../../shared/automations'
 import { ConfirmDialog } from '../../shared/ConfirmDialog'
 import type { Property } from '../../shared/types'
-import { Card } from '../../shared/ui'
+import { Button, Card, Input } from '../../shared/ui'
 import { AutomationStatus } from './AutomationsSection'
 
 /**
@@ -13,6 +13,8 @@ import { AutomationStatus } from './AutomationsSection'
 export function AutomationSettings({ property }: { property: Property }) {
   const client = useQueryClient()
   const [asking, setAsking] = useState<boolean | null>(null)
+  const [location, setLocation] = useState<{ latitude: string; longitude: string } | null>(null)
+  const [locationMessage, setLocationMessage] = useState('')
   const overview = useQuery({ queryKey: automationKeys.all(property.id), queryFn: ({ signal }) => automationsApi.overview(property.id, signal),
     retry: false })
   if (!overview.data) return null
@@ -29,6 +31,28 @@ export function AutomationSettings({ property }: { property: Property }) {
       ? 'Когато е изключено, всички правила само симулират, каквото и да им е зададено.'
       : 'Само Owner на имота може да включва реалното изпълнение.'} Ръчните команди имат предимство {settings.manualHoldMinutes} мин след
       последната ръчна команда към устройство.</p>
+    <h3>Координати на имота</h3>
+    <p className="muted">За часови прозорци по слънцето (изгрев и залез). Без координати правилата ползват зададените часове „От“ и „До“.</p>
+    <div className="rule-fields">
+      <label>Географска ширина<Input inputMode="decimal" disabled={!isOwner} placeholder="42.69751"
+        value={location?.latitude ?? (settings.latitude != null ? String(settings.latitude) : '')}
+        onChange={event => setLocation({ latitude: event.target.value, longitude: location?.longitude ?? String(settings.longitude ?? '') })} /></label>
+      <label>Географска дължина<Input inputMode="decimal" disabled={!isOwner} placeholder="23.32415"
+        value={location?.longitude ?? (settings.longitude != null ? String(settings.longitude) : '')}
+        onChange={event => setLocation({ longitude: event.target.value, latitude: location?.latitude ?? String(settings.latitude ?? '') })} /></label>
+      {isOwner && <Button variant="outline" disabled={!location} onClick={async () => {
+        const parse = (text: string) => text.trim() === '' ? null : Number(text.replace(',', '.'))
+        try {
+          await automationsApi.setLocation(property.id, parse(location!.latitude), parse(location!.longitude))
+          setLocation(null)
+          setLocationMessage('Координатите са запазени.')
+          await client.invalidateQueries({ queryKey: automationKeys.all(property.id) })
+        } catch (error) {
+          setLocationMessage(error instanceof AutomationApiError ? error.message : 'Координатите не бяха запазени.')
+        }
+      }}>Запази координатите</Button>}
+      {locationMessage && <p role="status" className="muted wide">{locationMessage}</p>}
+    </div>
     <ConfirmDialog open={asking !== null} title={asking ? 'Да включа ли реалното изпълнение?' : 'Да върна ли всички правила към симулация?'}
       confirmLabel={asking ? 'Включи реалното изпълнение' : 'Само симулация'} cancelLabel="Отказ" destructive={asking === true}
       onCancel={() => setAsking(null)}

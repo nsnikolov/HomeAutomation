@@ -2,9 +2,9 @@ import { useId, useMemo, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { conditions, signalIndex, type RuleGroup, type SignalCatalogEntry, type SignalIndex } from '../../shared/alerts'
 import {
-  AutomationApiError, automationsApi, operationLabels, restoreLabels, weekdays, type AutomationAction, type AutomationMode, type AutomationOverview,
-  type AutomationRuleInput, type AutomationStep, type AutomationTarget, type AutomationTrigger, type AutomationTriggerKind, type Operation,
-  type RestoreMode,
+  AutomationApiError, automationsApi, operationLabels, restoreLabels, templateCodes, weekdays, type AutomationAction, type AutomationEffectCheck,
+  type AutomationMode, type AutomationOverview, type AutomationRuleInput, type AutomationStep, type AutomationTarget, type AutomationTrigger,
+  type AutomationTriggerKind, type EpisodeOptions, type Operation, type RestoreMode,
 } from '../../shared/automations'
 import type { Property } from '../../shared/types'
 import { Button, Card, Input } from '../../shared/ui'
@@ -43,6 +43,9 @@ export function validateAutomation(input: AutomationRuleInput): string[] {
   const all = [...input.actions, ...(input.steps ?? []).flatMap(step => step.actions)]
   if (all.some(action => !action.value)) errors.push('Всяко действие има нужда от стойност.')
   if (all.some(action => action.restore === 'setSpecific' && !action.restoreValue)) errors.push('Задай стойност за връщане при „Задай конкретно“.')
+  const window = input.options?.window
+  if (window && (!timePattern.test(window.from) || !timePattern.test(window.to) || window.from >= window.to))
+    errors.push('Часовият прозорец има нужда от начало преди края, във формат чч:мм.')
   ;(input.steps ?? []).forEach((step, index) => {
     if (step.enabled && step.actions.length === 0) errors.push(`Стъпка ${index + 1}: добави действие или я изключи.`)
     if (conditions(step.condition).length === 0) errors.push(`Стъпка ${index + 1}: добави условие.`)
@@ -128,7 +131,8 @@ export function AutomationEditor({ property, overview, devices, catalog, initial
       <label className="check wide"><input type="checkbox" checked={episode} onChange={event => update(event.target.checked
         ? { endTrigger: triggerFor('condition', overview.incidentFamilies), restoreStepSeconds: input.restoreStepSeconds ?? 45,
           notifications: input.notifications ?? { onStart: true, onEnd: true, onProblem: true } }
-        : { endTrigger: null, steps: null })} />Епизод с връщане: при „Край“ върни промените</label>
+        : { endTrigger: null, steps: null, options: null, actions: input.actions.map(action => ({ ...action, check: null })) })} />
+        Епизод с връщане: при „Край“ върни промените</label>
     </div>
 
     <h3>{episode ? 'Начало' : 'Тригер'}</h3>
@@ -154,8 +158,11 @@ export function AutomationEditor({ property, overview, devices, catalog, initial
       </div>
     </>}
 
+    {episode && <OptionsEditor options={input.options ?? null} overview={overview} ruleId={ruleId}
+      onChange={options => update({ options })} />}
+
     <h3>Действия</h3>
-    <ActionsEditor actions={input.actions} devices={devices} episode={episode} label="Действие" hintId={`${hintId}-devices`}
+    <ActionsEditor actions={input.actions} devices={devices} episode={episode} label="Действие" hintId={`${hintId}-devices`} index={index}
       onChange={actions => update({ actions })} />
 
     {episode && <>
@@ -172,7 +179,7 @@ export function AutomationEditor({ property, overview, devices, catalog, initial
         </div>
         <GroupEditor group={step.condition} depth={1} index={index} timeZone={property.timeZone} nextId={() => nextConditionId(step.condition)}
           onChange={condition => setStep(at, { ...step, condition })} />
-        <ActionsEditor actions={step.actions} devices={devices} episode label={`Стъпка ${at + 1}, действие`} hintId={`${hintId}-devices`}
+        <ActionsEditor actions={step.actions} devices={devices} episode label={`Стъпка ${at + 1}, действие`} hintId={`${hintId}-devices`} index={index}
           onChange={actions => setStep(at, { ...step, actions })} />
         <Button variant="ghost" onClick={() => setStep(at, null)}>Премахни стъпката</Button>
       </div>)}
@@ -194,6 +201,84 @@ export function AutomationEditor({ property, overview, devices, catalog, initial
       <Button variant="ghost" onClick={onCancel}>Отказ</Button>
     </div>
   </Card>
+}
+
+const defaultOptions: EpisodeOptions = { window: null, yieldTo: [], minActiveMinutes: 0, effectBackoffMinutes: 60 }
+
+/**
+ * Episode settings: a local time window (or by the sun with the property's coordinates), the rules whose episodes take precedence, the minimum
+ * episode time and the wait after a failed effect check.
+ */
+function OptionsEditor({ options, overview, ruleId, onChange }: {
+  options: EpisodeOptions | null; overview: AutomationOverview; ruleId?: number; onChange: (options: EpisodeOptions | null) => void
+}) {
+  const current = options ?? defaultOptions
+  const set = (patch: Partial<EpisodeOptions>) => onChange({ ...current, ...patch })
+  const window = current.window
+  const yields = current.yieldTo ?? []
+  const toggleYield = (key: string, on: boolean) => set({ yieldTo: on ? [...yields, key] : yields.filter(item => item !== key) })
+  const others = overview.rules.filter(rule => rule.endTrigger && rule.id !== ruleId)
+  const coordinates = overview.settings.latitude != null && overview.settings.longitude != null
+  return <div role="group" aria-label="Настройки на епизода">
+    <h3>Ограничения на епизода</h3>
+    <div className="rule-fields">
+      <label className="check wide"><input type="checkbox" checked={!!window}
+        onChange={event => set({ window: event.target.checked ? { from: '10:00', to: '16:00', sun: false, afterSunriseMinutes: 60, beforeSunsetMinutes: 60 } : null })} />
+        Само в часов прозорец (започва вътре, свършва при излизане)</label>
+      {window && <>
+        <label>От (чч:мм)<Input value={window.from} maxLength={5} onChange={event => set({ window: { ...window, from: event.target.value } })} /></label>
+        <label>До (чч:мм)<Input value={window.to} maxLength={5} onChange={event => set({ window: { ...window, to: event.target.value } })} /></label>
+        <label className="check wide"><input type="checkbox" checked={window.sun} onChange={event => set({ window: { ...window, sun: event.target.checked } })} />
+          По слънцето: от изгрев + до залез − (по координатите на имота)</label>
+        {window.sun && <>
+          <label>След изгрев (мин)<Input type="number" min={-180} max={360} value={window.afterSunriseMinutes}
+            onChange={event => set({ window: { ...window, afterSunriseMinutes: Math.round(Number(event.target.value)) || 0 } })} /></label>
+          <label>Преди залез (мин)<Input type="number" min={-180} max={360} value={window.beforeSunsetMinutes}
+            onChange={event => set({ window: { ...window, beforeSunsetMinutes: Math.round(Number(event.target.value)) || 0 } })} /></label>
+          <p className="muted wide">{coordinates ? 'Координатите на имота са зададени в Settings → Автоматизации.'
+            : 'Имотът няма координати, затова се ползват часовете „От“ и „До“. Задай ги в Settings → Автоматизации.'}</p>
+        </>}
+      </>}
+      <label>Минимум включен епизод (мин)<Input type="number" min={0} max={1440} value={current.minActiveMinutes}
+        onChange={event => set({ minActiveMinutes: Math.max(0, Math.round(Number(event.target.value)) || 0) })} /></label>
+      <label>Изчакване след неуспешна проверка (мин)<Input type="number" min={0} max={1440} value={current.effectBackoffMinutes}
+        onChange={event => set({ effectBackoffMinutes: Math.max(0, Math.round(Number(event.target.value)) || 0) })} /></label>
+      <fieldset className="wide automation-days">
+        <legend>Отстъпва на (активен епизод на тези правила спира и блокира това)</legend>
+        <label className="check"><input type="checkbox" checked={yields.includes(`template:${templateCodes.gridOutage}`)}
+          onChange={event => toggleYield(`template:${templateCodes.gridOutage}`, event.target.checked)} />Всяко правило „Отпадане на мрежата“ от шаблона</label>
+        {others.map(rule => <label key={rule.id} className="check"><input type="checkbox" checked={yields.includes(`rule:${rule.id}`)}
+          onChange={event => toggleYield(`rule:${rule.id}`, event.target.checked)} />{rule.name}</label>)}
+      </fieldset>
+      <p className="muted wide">„Минимум включен“ и прозорецът се спазват при нормален край. Неуспешна проверка на ефекта и отстъпване спират епизода веднага.</p>
+    </div>
+  </div>
+}
+
+/** An action's effect check: when it runs, the device power it assumes, and how far each watched measurement may move. */
+function EffectCheckEditor({ check, index, onChange }: {
+  check: AutomationEffectCheck; index: SignalIndex; onChange: (check: AutomationEffectCheck | null) => void
+}) {
+  return <fieldset className="wide automation-effect">
+    <legend>Проверка на ефекта</legend>
+    <div className="rule-fields">
+      <label>След (мин)<Input type="number" min={1} max={60} value={check.delaySeconds / 60}
+        onChange={event => onChange({ ...check, delaySeconds: Math.min(3600, Math.max(60, minutes(event.target.value))) })} /></label>
+      <label>Мощност на устройството, ако няма показания (W)<Input type="number" min={1} max={50000} value={check.fallbackPowerWatts}
+        onChange={event => onChange({ ...check, fallbackPowerWatts: Math.max(1, Math.round(Number(event.target.value)) || 1) })} /></label>
+    </div>
+    <ul className="automation-watches">{check.watches.map((watch, at) => <li key={at}>
+      <strong>{watch.label}</strong> <small className="muted">({watch.signals.map(signal => index.get(signal)?.label ?? 'липсващ сигнал').join(' + ')})</small>
+      {' '}не бива да {watch.direction === 'rise' ? 'се вдигне' : 'спадне'} с повече от{' '}
+      {watch.maxChangeFraction != null
+        ? <label className="inline-field"><Input type="number" min={1} max={500} aria-label={`${watch.label}: % от мощността`}
+          value={Math.round(watch.maxChangeFraction * 100)} onChange={event => onChange({ ...check, watches: check.watches.map((item, position) =>
+            position === at ? { ...item, maxChangeFraction: Math.max(1, Number(event.target.value) || 1) / 100 } : item) })} /> % от мощността</label>
+        : <>{watch.maxChange}</>}
+    </li>)}</ul>
+    <p className="muted">Ако условието не е изпълнено или няма нови данни, епизодът спира веднага, промените се връщат и правилото изчаква.</p>
+    <Button variant="ghost" onClick={() => onChange(null)}>Махни проверката</Button>
+  </fieldset>
 }
 
 /** A start or end trigger: a condition with hold and recovery, an alert incident, or a schedule. */
@@ -254,8 +339,8 @@ function TriggerEditor({ trigger, overview, index, property, label, end = false,
 }
 
 /** Action rows: device, operation, value and, in an episode, what happens to the change when it ends. */
-function ActionsEditor({ actions, devices, episode, label, hintId, onChange }: {
-  actions: AutomationAction[]; devices: AutomationTarget[]; episode: boolean; label: string; hintId: string
+function ActionsEditor({ actions, devices, episode, label, hintId, index, onChange }: {
+  actions: AutomationAction[]; devices: AutomationTarget[]; episode: boolean; label: string; hintId: string; index: SignalIndex
   onChange: (actions: AutomationAction[]) => void
 }) {
   const eligible = devices.filter(device => device.eligible)
@@ -311,6 +396,8 @@ function ActionsEditor({ actions, devices, episode, label, hintId, onChange }: {
             <option value="on">Включи</option><option value="off">Изключи</option></select></label>
           : <label>Стойност при връщане<Input value={action.restoreValue ?? ''} maxLength={32}
             onChange={event => set(at, { ...action, restoreValue: event.target.value.trim() || null })} /></label>)}
+        {episode && action.check && <EffectCheckEditor check={action.check} index={index}
+          onChange={check => set(at, { ...action, check })} />}
         {device && !device.allowAutomation && <p className="automation-warning wide">{device.name} не разрешава автоматизация; действието ще се пропуска.</p>}
         <Button variant="ghost" onClick={() => set(at, null)}>Премахни действието</Button>
       </div>

@@ -46,7 +46,51 @@ public sealed class AutomationStore(Database database, TimeProvider clock, IEnum
         if (await PropertyManagementStore.RoleAsync(db, null, property, user, ct) is null) return null;
         var catalog = await AlertSignalReader.CatalogAsync(db, property, holds, clock.GetUtcNow(), ct);
         var targets = await AutomationTargetReader.LoadAsync(db, null, property, controls, ct);
-        return AutomationTemplates.GridOutageEpisode(catalog, targets) is { } draft ? [draft] : [];
+        var drafts = new List<AutomationRuleInput>();
+        if (AutomationTemplates.GridOutageEpisode(catalog, targets) is { } grid) drafts.Add(grid);
+        if (AutomationTemplates.SolarSurplusEpisode(catalog, targets) is { } surplus) drafts.Add(surplus);
+        return drafts;
+    }
+
+    public async Task<IReadOnlyList<AutomationRuleStats>?> StatsAsync(string user, long property, CancellationToken ct)
+    {
+        await using var db = await database.OpenAsync(ct);
+        if (await PropertyManagementStore.RoleAsync(db, null, property, user, ct) is null) return null;
+        var zoneId = await db.ExecuteScalarAsync<string?>(Query("SELECT time_zone FROM properties WHERE id = @property", ct, new { property }));
+        var zone = zoneId is not null && TimeZoneInfo.TryFindSystemTimeZoneById(zoneId, out var found) ? found : TimeZoneInfo.Utc;
+        var now = clock.GetUtcNow();
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, zone).DateTime);
+        var monday = today.AddDays(-(((int)today.DayOfWeek + 6) % 7));
+        var day = (Start(today), Start(today.AddDays(1)));
+        var week = (Start(monday), Start(monday.AddDays(7)));
+        var stats = await AutomationStatistics.ReadAsync(db, property, null, week.Item1, week.Item2, now, ct);
+        var rules = (await db.QueryAsync<(long Id, string Name, string? Template, string Mode)>(Query("""
+            SELECT id, name, template_code, mode FROM automation_rules
+            WHERE property_id = @property AND deleted_at_utc IS NULL AND end_trigger IS NOT NULL ORDER BY priority DESC, name, id
+            """, ct, new { property }))).ToArray();
+        return rules.Select(rule => new AutomationRuleStats(rule.Id, rule.Name, rule.Template, rule.Mode == "live" ? AutomationMode.Live : AutomationMode.Simulate,
+            AutomationStatistics.Period(stats, rule.Id, day.Item1, day.Item2, now), AutomationStatistics.Period(stats, rule.Id, week.Item1, week.Item2, now)))
+            .ToArray();
+
+        DateTimeOffset Start(DateOnly date) => AutomationSchedules.Resolve(date.ToDateTime(TimeOnly.MinValue), zone);
+    }
+
+    public async Task<ManagementResult> SetLocationAsync(string user, long property, AutomationLocationRequest request, CancellationToken ct)
+    {
+        if ((request.Latitude is null) != (request.Longitude is null) || request.Latitude is { } lat && (!double.IsFinite(lat) || lat is < -90 or > 90) ||
+            request.Longitude is { } lon && (!double.IsFinite(lon) || lon is < -180 or > 180))
+            return Invalid("Enter both coordinates (latitude -90..90, longitude -180..180), or clear both.");
+        await using var db = await database.OpenAsync(ct);
+        await using var tx = await db.BeginTransactionAsync(ct);
+        if (await LockOwnerAsync(db, tx, property, user, "Only a property Owner can change the property coordinates.", ct) is { } denied) return denied;
+        await EnsureSettingsAsync(db, tx, property, ct);
+        await db.ExecuteAsync(Query("""
+            UPDATE automation_settings SET latitude = @lat, longitude = @lon, updated_by = @user, updated_at_utc = @now WHERE property_id = @property
+            """, ct, new { property, lat = request.Latitude is { } a ? Math.Round(a, 5) : (double?)null,
+                lon = request.Longitude is { } b ? Math.Round(b, 5) : (double?)null, user, now = Now() }, tx));
+        await tx.CommitAsync(ct);
+        trigger?.PropertyChanged(property);
+        return ManagementResult.Done(property);
     }
 
     /// <summary>Episodes with every device change: before, applied, and how it ended.</summary>
@@ -56,7 +100,8 @@ public sealed class AutomationStore(Database database, TimeProvider clock, IEnum
         var episodes = (await db.QueryAsync<EpisodeRow>(Query($"""
             SELECT e.id AS Id, e.rule_id AS RuleId, e.rule_name AS RuleName, e.mode AS Mode, e.status AS Status, e.started_at_utc AS StartedAt,
                    e.end_detected_at_utc AS EndDetectedAt, e.closed_at_utc AS ClosedAt, e.close_reason AS CloseReason, e.interruptions AS Interruptions,
-                   r.recovery_label AS RecoveryLabel, r.end_trigger AS EndTrigger
+                   r.recovery_label AS RecoveryLabel, r.end_trigger AS EndTrigger, e.effect_status AS EffectStatus, e.effect_due_at_utc AS EffectDueAt,
+                   e.effect_detail AS EffectDetail, e.load_watts AS LoadWatts
             FROM automation_episodes e JOIN automation_rules r ON r.id = e.rule_id
             WHERE e.property_id = @property AND (@rule IS NULL OR e.rule_id = @rule) {(openOnly ? "AND e.status <> 'closed'" : "")}
             ORDER BY e.started_at_utc DESC, e.id DESC LIMIT @limit
@@ -73,7 +118,7 @@ public sealed class AutomationStore(Database database, TimeProvider clock, IEnum
                 episode.RecoveryLabel, AlertJson.Read<AutomationTrigger>(episode.EndTrigger)?.HoldSeconds ?? 0,
                 entries.Select(entry => new AutomationEpisodeEntry(entry.DeviceId, entry.DeviceName, entry.Operation, entry.Stage, entry.Before, entry.Applied,
                     entry.AppliedAt, entry.Restore, entry.RestoreValue, entry.Status, restored[entry.Id].Reason, entry.Attempts, restored[entry.Id].Value,
-                    Utc(restored[entry.Id].At))).ToArray()));
+                    Utc(restored[entry.Id].At))).ToArray(), episode.EffectStatus, Utc(episode.EffectDueAt), episode.EffectDetail, episode.LoadWatts));
         }
         return views;
     }
@@ -135,7 +180,8 @@ public sealed class AutomationStore(Database database, TimeProvider clock, IEnum
             UPDATE automation_rules SET name = @Name, description = @Description, enabled = @Enabled, mode = @Mode, trigger_definition = @Trigger,
                 actions = @Actions, cooldown_minutes = @CooldownMinutes, max_runs_per_hour = @MaxRunsPerHour, priority = @Priority,
                 template_code = @TemplateCode, end_trigger = @EndTrigger, steps = @Steps, restore_step_seconds = @RestoreStepSeconds,
-                episode_notifications = @Notifications, recovery_label = @RecoveryLabel, revision = revision + 1, updated_by = @user, updated_at_utc = @now
+                episode_notifications = @Notifications, recovery_label = @RecoveryLabel, episode_options = @Options, revision = revision + 1,
+                updated_by = @user, updated_at_utc = @now
             WHERE id = @rule
             """, ct, new DynamicParameters(Parameters(normalized!, property, user, Now())).With(new { rule }), tx));
         // A changed trigger starts its detection again: hold periods, schedules and incident positions restart from now.
@@ -345,7 +391,7 @@ public sealed class AutomationStore(Database database, TimeProvider clock, IEnum
     internal sealed record NormalizedRule(string Name, string? Description, bool Enabled, AutomationMode Mode, AutomationTrigger Trigger,
         IReadOnlyList<AutomationAction> Actions, int CooldownMinutes, int MaxRunsPerHour, int Priority, string? TemplateCode,
         AutomationTrigger? EndTrigger = null, IReadOnlyList<AutomationStep>? Steps = null, int RestoreStepSeconds = AutomationLimits.DefaultRestoreStepSeconds,
-        EpisodeNotifications? Notifications = null, string? RecoveryLabel = null)
+        EpisodeNotifications? Notifications = null, string? RecoveryLabel = null, EpisodeOptions? Options = null)
     {
         /// <summary>Every action of the rule: the start actions and those of its steps.</summary>
         public IEnumerable<AutomationAction> AllActions => Actions.Concat((Steps ?? []).SelectMany(step => step.Actions));
@@ -372,6 +418,9 @@ public sealed class AutomationStore(Database database, TimeProvider clock, IEnum
         if (label?.Length > 60) errors.Add("The recovery text can have at most 60 characters.");
         if (input.EndTrigger is null && input.Actions?.Any(action => action.Restore == RestoreMode.SetSpecific) == true)
             errors.Add("A specific restore needs an end trigger.");
+        errors.AddRange(AutomationRules.ValidateOptions(input.Options));
+        if (input.EndTrigger is null && (input.Options is not null || input.Actions?.Any(action => action.Check is not null) == true))
+            errors.Add("Effect checks, time windows and yielding need an end trigger.");
         if (errors.Count > 0) return (null, errors);
         var steps = input.EndTrigger is null ? null : (input.Steps ?? []).Select(step => step with
         {
@@ -380,7 +429,8 @@ public sealed class AutomationStore(Database database, TimeProvider clock, IEnum
         return (new NormalizedRule(name, description, input.Enabled, input.Mode, Trigger(input.Trigger), input.Actions!.ToArray(), input.CooldownMinutes,
             input.MaxRunsPerHour, input.Priority, template, input.EndTrigger is null ? null : Trigger(input.EndTrigger), steps,
             input.EndTrigger is null ? AutomationLimits.DefaultRestoreStepSeconds : input.RestoreStepSeconds,
-            input.EndTrigger is null ? null : input.Notifications ?? new EpisodeNotifications(), input.EndTrigger is null ? null : label), errors);
+            input.EndTrigger is null ? null : input.Notifications ?? new EpisodeNotifications(), input.EndTrigger is null ? null : label,
+            input.EndTrigger is null ? null : input.Options is { } options ? options with { YieldTo = options.YieldTo?.Distinct().ToArray() } : null), errors);
 
         static AutomationTrigger Trigger(AutomationTrigger trigger) => trigger.Kind == AutomationTriggerKind.Incident
             ? trigger with { IncidentFamily = trigger.IncidentFamily!.Trim().ToLowerInvariant() }
@@ -399,6 +449,9 @@ public sealed class AutomationStore(Database database, TimeProvider clock, IEnum
         var errors = new List<string>();
         var groups = new[] { rule.Trigger.Condition, rule.EndTrigger?.Condition }.Concat((rule.Steps ?? []).Select(step => step.Condition)).OfType<RuleGroup>();
         foreach (var condition in groups) errors.AddRange(await AlertSignalReader.ValidateReferencesAsync(db, tx, property, condition, ct));
+        foreach (var watch in rule.AllActions.Select(action => action.Check).OfType<AutomationEffectCheck>().SelectMany(check => check.Watches))
+            errors.AddRange((await AlertSignalReader.ValidateReferencesAsync(db, tx, property, new RuleGroup(LogicalOperator.And,
+                [new RuleNode(AutomationEngine.WatchCondition(watch))]), ct)).Select(error => $"{watch.Label}: {error}"));
         var targets = (await AutomationTargetReader.LoadAsync(db, tx, property, controls, ct)).ToDictionary(target => target.DeviceId);
         foreach (var action in rule.AllActions)
         {
@@ -418,9 +471,9 @@ public sealed class AutomationStore(Database database, TimeProvider clock, IEnum
         await db.ExecuteAsync(Query("""
             INSERT INTO automation_rules (property_id, name, description, enabled, mode, trigger_definition, actions, cooldown_minutes,
                 max_runs_per_hour, priority, template_code, end_trigger, steps, restore_step_seconds, episode_notifications, recovery_label,
-                revision, created_by, created_at_utc, updated_by, updated_at_utc)
+                episode_options, revision, created_by, created_at_utc, updated_by, updated_at_utc)
             VALUES (@property, @Name, @Description, @Enabled, @Mode, @Trigger, @Actions, @CooldownMinutes, @MaxRunsPerHour, @Priority,
-                @TemplateCode, @EndTrigger, @Steps, @RestoreStepSeconds, @Notifications, @RecoveryLabel, 1, @user, @now, @user, @now)
+                @TemplateCode, @EndTrigger, @Steps, @RestoreStepSeconds, @Notifications, @RecoveryLabel, @Options, 1, @user, @now, @user, @now)
             """, ct, Parameters(rule, property, user, Now()), tx));
         return await db.ExecuteScalarAsync<long>(Query("SELECT LAST_INSERT_ID()", ct, transaction: tx));
     }
@@ -431,6 +484,7 @@ public sealed class AutomationStore(Database database, TimeProvider clock, IEnum
         Actions = AlertJson.Write(rule.Actions), rule.CooldownMinutes, rule.MaxRunsPerHour, rule.Priority, rule.TemplateCode,
         EndTrigger = rule.EndTrigger is null ? null : AlertJson.Write(rule.EndTrigger), Steps = rule.Steps is null ? null : AlertJson.Write(rule.Steps),
         rule.RestoreStepSeconds, Notifications = rule.Notifications is null ? null : AlertJson.Write(rule.Notifications), rule.RecoveryLabel,
+        Options = rule.Options is null ? null : AlertJson.Write(rule.Options),
     };
 
     internal static Task ResetStateAsync(MySqlConnection db, MySqlTransaction tx, long rule, CancellationToken ct) =>
@@ -438,9 +492,10 @@ public sealed class AutomationStore(Database database, TimeProvider clock, IEnum
 
     internal static async Task<SettingsRow> SettingsAsync(MySqlConnection db, MySqlTransaction? tx, long property, CancellationToken ct) =>
         await db.QuerySingleOrDefaultAsync<SettingsRow>(Query("""
-            SELECT live AS Live, stopped AS Stopped, stopped_at_utc AS StoppedAt, CAST(manual_hold_minutes AS SIGNED) AS ManualHoldMinutes
+            SELECT live AS Live, stopped AS Stopped, stopped_at_utc AS StoppedAt, CAST(manual_hold_minutes AS SIGNED) AS ManualHoldMinutes,
+                   CAST(latitude AS DOUBLE) AS Latitude, CAST(longitude AS DOUBLE) AS Longitude
             FROM automation_settings WHERE property_id = @property
-            """, ct, new { property }, tx)) ?? new SettingsRow(false, false, null, 60);
+            """, ct, new { property }, tx)) ?? new SettingsRow(false, false, null, 60, null, null);
 
     private static Task EnsureSettingsAsync(MySqlConnection db, MySqlTransaction tx, long property, CancellationToken ct) =>
         db.ExecuteAsync(Query("INSERT IGNORE INTO automation_settings (property_id) VALUES (@property)", ct, new { property }, tx));
@@ -457,7 +512,7 @@ public sealed class AutomationStore(Database database, TimeProvider clock, IEnum
     }
 
     private static AutomationSettingsView View(SettingsRow settings) =>
-        new(settings.Live, settings.Stopped, Utc(settings.StoppedAt), (int)settings.ManualHoldMinutes);
+        new(settings.Live, settings.Stopped, Utc(settings.StoppedAt), (int)settings.ManualHoldMinutes, settings.Latitude, settings.Longitude);
 
     private static AutomationRuleView View(RuleRow row, SettingsRow settings, IReadOnlyDictionary<long, AutomationTarget> targets)
     {
@@ -476,7 +531,7 @@ public sealed class AutomationStore(Database database, TimeProvider clock, IEnum
             new AutomationRuleStatus(row.Phase is null ? RulePhase.Inactive : Enum.Parse<RulePhase>(row.Phase, true),
                 row.Truth is null ? Truth.Unknown : Enum.Parse<Truth>(row.Truth, true), Utc(row.LastEvaluatedAt), Utc(row.LastFiredAt)),
             warnings.Distinct().ToArray(), input.EndTrigger, input.Steps ?? [], input.RestoreStepSeconds,
-            input.EndTrigger is null ? null : input.Notifications ?? new EpisodeNotifications(), input.RecoveryLabel);
+            input.EndTrigger is null ? null : input.Notifications ?? new EpisodeNotifications(), input.RecoveryLabel, input.Options);
     }
 
     private static async Task<ManagementResult?> LockPropertyAsync(MySqlConnection db, MySqlTransaction tx, long property, string user, CancellationToken ct)
@@ -547,26 +602,28 @@ public sealed class AutomationStore(Database database, TimeProvider clock, IEnum
                r.revision AS Revision, r.created_at_utc AS CreatedAt, r.updated_at_utc AS UpdatedAt,
                s.phase AS Phase, s.truth AS Truth, s.last_evaluated_at_utc AS LastEvaluatedAt, s.last_fired_at_utc AS LastFiredAt,
                r.end_trigger AS EndTrigger, r.steps AS Steps, CAST(r.restore_step_seconds AS SIGNED) AS RestoreStepSeconds,
-               r.episode_notifications AS EpisodeNotifications, r.recovery_label AS RecoveryLabel
+               r.episode_notifications AS EpisodeNotifications, r.recovery_label AS RecoveryLabel, r.episode_options AS EpisodeOptions
         FROM automation_rules r LEFT JOIN automation_rule_state s ON s.rule_id = r.id AND s.trigger_key = 'start'
         """;
 
     internal sealed record RuleRow(long Id, long PropertyId, string Name, string? Description, bool Enabled, string Mode, string TriggerDefinition,
         string Actions, long CooldownMinutes, long MaxRunsPerHour, long Priority, string? TemplateCode, int Revision, DateTime CreatedAt,
         DateTime UpdatedAt, string? Phase, string? Truth, DateTime? LastEvaluatedAt, DateTime? LastFiredAt, string? EndTrigger, string? Steps,
-        long RestoreStepSeconds, string? EpisodeNotifications, string? RecoveryLabel)
+        long RestoreStepSeconds, string? EpisodeNotifications, string? RecoveryLabel, string? EpisodeOptions)
     {
         public AutomationRuleInput Input() => new(Name, Description, Enabled, Mode == "live" ? AutomationMode.Live : AutomationMode.Simulate,
             AlertJson.Read<AutomationTrigger>(TriggerDefinition)!, AlertJson.Read<AutomationAction[]>(Actions) ?? [], (int)CooldownMinutes,
             (int)MaxRunsPerHour, (int)Priority, TemplateCode, Revision, AlertJson.Read<AutomationTrigger>(EndTrigger),
-            AlertJson.Read<AutomationStep[]>(Steps), (int)RestoreStepSeconds, AlertJson.Read<EpisodeNotifications>(EpisodeNotifications), RecoveryLabel);
+            AlertJson.Read<AutomationStep[]>(Steps), (int)RestoreStepSeconds, AlertJson.Read<EpisodeNotifications>(EpisodeNotifications), RecoveryLabel,
+            AlertJson.Read<EpisodeOptions>(EpisodeOptions));
     }
 
-    internal sealed record SettingsRow(bool Live, bool Stopped, DateTime? StoppedAt, long ManualHoldMinutes);
+    internal sealed record SettingsRow(bool Live, bool Stopped, DateTime? StoppedAt, long ManualHoldMinutes, double? Latitude, double? Longitude);
     private sealed record DeviceSettings(bool Allow, long MinOn, long MinOff, string Kind, string Provider);
     private sealed record RunRow(long Id, long RuleId, string RuleName, string FireId, DateTime OccurredAt, string TriggerKind, string? TriggerDetail,
         long ActionIndex, long DeviceId, string DeviceName, string Operation, string Value, string Mode, string Result, string? Reason,
         string? ReasonDetail, DateTime? ResolvedAt, long? EpisodeId, string Phase);
     private sealed record EpisodeRow(long Id, long RuleId, string RuleName, string Mode, string Status, DateTime StartedAt, DateTime? EndDetectedAt,
-        DateTime? ClosedAt, string? CloseReason, int Interruptions, string? RecoveryLabel, string? EndTrigger);
+        DateTime? ClosedAt, string? CloseReason, int Interruptions, string? RecoveryLabel, string? EndTrigger, string? EffectStatus, DateTime? EffectDueAt,
+        string? EffectDetail, double? LoadWatts);
 }

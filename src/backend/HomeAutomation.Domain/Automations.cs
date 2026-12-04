@@ -30,7 +30,39 @@ public sealed record AutomationTrigger(AutomationTriggerKind Kind, RuleGroup? Co
 /// the snapshot, None keeps the change, SetSpecific sets RestoreValue for the same operation.
 /// </summary>
 public sealed record AutomationAction(long DeviceId, string Operation, string Value, RestoreMode Restore = RestoreMode.RestorePrevious,
-    string? RestoreValue = null, bool Relative = false);
+    string? RestoreValue = null, bool Relative = false, AutomationEffectCheck? Check = null);
+
+/// <summary>Which way a watched measurement may not move: Rise (for example grid import grows) or Fall (battery power turns to discharge).</summary>
+public enum EffectDirection { Rise, Fall }
+
+/// <summary>
+/// A measurement an effect check watches: the sum of <paramref name="Signals"/> must not move in <paramref name="Direction"/> by more than
+/// <paramref name="MaxChange"/> (in the signal's unit) or <paramref name="MaxChangeFraction"/> of the device's power, whichever is given.
+/// </summary>
+public sealed record EffectWatch(string Label, IReadOnlyList<SignalRef> Signals, EffectDirection Direction, double? MaxChange = null,
+    double? MaxChangeFraction = null);
+
+/// <summary>
+/// An episode action's effect check: <paramref name="DelaySeconds"/> after the action, every watch is compared with its value before the episode.
+/// When a watch moved too far (or no new reading arrived) the episode ends at once, its changes are restored and the rule waits for its back-off.
+/// The device's power is its latest reading while on, or <paramref name="FallbackPowerWatts"/>.
+/// </summary>
+public sealed record AutomationEffectCheck(int DelaySeconds, IReadOnlyList<EffectWatch> Watches, double FallbackPowerWatts = 2000);
+
+/// <summary>
+/// A local time window. With <paramref name="Sun"/> and known property coordinates it runs from sunrise + AfterSunriseMinutes to sunset −
+/// BeforeSunsetMinutes; otherwise from <paramref name="From"/> to <paramref name="To"/> (HH:mm).
+/// </summary>
+public sealed record AutomationWindow(string From = "10:00", string To = "16:00", bool Sun = false, int AfterSunriseMinutes = 60,
+    int BeforeSunsetMinutes = 60);
+
+/// <summary>
+/// Extra episode settings. Window: the episode starts only inside it and ends when it closes. YieldTo: rule:N or template:code of rules whose open
+/// episode blocks this one and ends it at once (that rule takes over the devices). MinActiveMinutes: the end trigger and window are honoured
+/// only after this long (an effect check failure or a yield ends at once). EffectBackoffMinutes: the wait after a failed effect check.
+/// </summary>
+public sealed record EpisodeOptions(AutomationWindow? Window = null, IReadOnlyList<string>? YieldTo = null, int MinActiveMinutes = 0,
+    int EffectBackoffMinutes = 60);
 
 /// <summary>An extra stage of an episode with its own condition, for example battery below 50%. It fires at most once per episode.</summary>
 public sealed record AutomationStep(string Name, bool Enabled, RuleGroup Condition, int HoldSeconds, IReadOnlyList<AutomationAction> Actions);
@@ -63,6 +95,12 @@ public static class AutomationLimits
     public const int MaxRestoreAttempts = 3;
     public const int DefaultRestoreStepSeconds = 45;
     public const int MaxRelativeTarget = 10;
+    public const int DefaultEffectDelaySeconds = 180;
+    public const int MaxEffectWatches = 4;
+    /// <summary>How long after its due time an effect check waits for readings taken after the action before it counts as failed.</summary>
+    public static readonly TimeSpan EffectReadingGrace = TimeSpan.FromMinutes(10);
+    /// <summary>A reading shows the action's effect only when taken at least this long after the action.</summary>
+    public static readonly TimeSpan EffectSettle = TimeSpan.FromSeconds(30);
     /// <summary>The wait before retrying a device that could not be restored.</summary>
     public static readonly TimeSpan RestoreRetry = TimeSpan.FromSeconds(60);
     public const int MaxCooldownMinutes = 24 * 60;
@@ -113,6 +151,11 @@ public static class AutomationSkip
     public const string RestoreNone = "restoreNone";
     public const string RestoreFailed = "restoreFailed";
     public const string NoBaseline = "noBaseline";
+    public const string EffectCheckFailed = "effectCheckFailed";
+    public const string Backoff = "backoff";
+    public const string TakenOver = "takenOver";
+    public const string Yielded = "yielded";
+    public const string OutsideWindow = "outsideWindow";
 }
 
 public static class AutomationRules
@@ -183,6 +226,7 @@ public static class AutomationRules
                         errors.Add("A specific restore needs a valid value for the same operation.");
                 }
                 else if (action.RestoreValue is not null) errors.Add("Only a specific restore takes a value.");
+                if (action.Check is { } check) errors.AddRange(ValidateCheck(check));
             }
             if (actions.Where(action => action is not null).GroupBy(action => (action.DeviceId, action.Operation)).Any(group => group.Count() > 1))
                 errors.Add("A rule sets each operation of a device at most once.");
@@ -226,6 +270,68 @@ public static class AutomationRules
         if (total > 3 * AutomationLimits.MaxActions) errors.Add($"An episode can have at most {3 * AutomationLimits.MaxActions} actions in all.");
         return errors;
     }
+
+    public static IReadOnlyList<string> ValidateCheck(AutomationEffectCheck check)
+    {
+        var errors = new List<string>();
+        if (check.DelaySeconds is < 60 or > 3600) errors.Add("The effect check runs between 1 and 60 minutes after the action.");
+        if (!double.IsFinite(check.FallbackPowerWatts) || check.FallbackPowerWatts is <= 0 or > 50000)
+            errors.Add("The device power for the effect check is between 1 W and 50 kW.");
+        if (check.Watches is null || check.Watches.Count == 0) errors.Add("An effect check watches at least one measurement.");
+        else if (check.Watches.Count > AutomationLimits.MaxEffectWatches) errors.Add($"An effect check watches at most {AutomationLimits.MaxEffectWatches} measurements.");
+        else
+            foreach (var watch in check.Watches)
+            {
+                if (watch?.Signals is null || watch.Signals.Count is 0 or > AlertLimits.MaxSignalsPerCondition ||
+                    watch.Signals.Any(signal => signal is null || signal.Kind != SignalKind.Measurement || signal.Metric is not { } metric ||
+                        AlertSignals.ValueType(metric) != SignalValueType.Number))
+                {
+                    errors.Add("Each effect watch sums one to eight numeric measurements.");
+                    continue;
+                }
+                if (!Enum.IsDefined(watch.Direction)) errors.Add("Choose whether a watched measurement may not rise or fall.");
+                if ((watch.MaxChange is null) == (watch.MaxChangeFraction is null) ||
+                    watch.MaxChange is { } change && (!double.IsFinite(change) || change <= 0) ||
+                    watch.MaxChangeFraction is { } fraction && (!double.IsFinite(fraction) || fraction is <= 0 or > 5))
+                    errors.Add("Each effect watch has one limit: a change in its unit, or a share of the device's power.");
+                if (watch.Label is not { Length: > 0 and <= 60 }) errors.Add("Each effect watch needs a name of at most 60 characters.");
+            }
+        return errors;
+    }
+
+    public static IReadOnlyList<string> ValidateOptions(EpisodeOptions? options)
+    {
+        var errors = new List<string>();
+        if (options is null) return errors;
+        if (options.Window is { } window)
+        {
+            if (ParseTime(window.From) is not { } from || ParseTime(window.To) is not { } to || from >= to)
+                errors.Add("The time window needs a start before its end, as HH:mm.");
+            if (window.AfterSunriseMinutes is < -180 or > 360 || window.BeforeSunsetMinutes is < -180 or > 360)
+                errors.Add("The offsets from sunrise and sunset are between -3 and 6 hours.");
+        }
+        if (options.YieldTo is { } yields)
+        {
+            if (yields.Count > 8) errors.Add("A rule yields to at most 8 rules.");
+            if (yields.Any(item => !ValidYield(item))) errors.Add("Yield to rule:N or template:code.");
+        }
+        if (options.MinActiveMinutes is < 0 or > AutomationLimits.MaxDeviceMinutes) errors.Add("The minimum episode time is between 0 minutes and 24 hours.");
+        if (options.EffectBackoffMinutes is < 0 or > AutomationLimits.MaxCooldownMinutes)
+            errors.Add("The wait after a failed effect check is between 0 minutes and 24 hours.");
+        return errors;
+    }
+
+    public static bool ValidYield(string? item) =>
+        item is { Length: > 0 and <= 64 } &&
+        (item.StartsWith("rule:", StringComparison.Ordinal) && long.TryParse(item[5..], System.Globalization.NumberStyles.None,
+             System.Globalization.CultureInfo.InvariantCulture, out var id) && id > 0 ||
+         item.StartsWith("template:", StringComparison.Ordinal) && item.Length > 9 && item[9..].All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'));
+
+    /// <summary>Whether an open episode of a rule (by id and template code) is one a rule yields to.</summary>
+    public static bool YieldsTo(EpisodeOptions? options, long rule, string? templateCode) =>
+        options?.YieldTo is { } yields && yields.Any(item =>
+            item == $"rule:{rule.ToString(System.Globalization.CultureInfo.InvariantCulture)}" ||
+            templateCode is not null && item == $"template:{templateCode}");
 
     /// <summary>The device's current value for an operation, in the text form actions use.</summary>
     public static string? StateValue(AutomationDeviceState state, string operation) => operation switch
@@ -412,4 +518,97 @@ public static class AutomationGuards
     /// <summary>The mode actually used: live only when the rule asks for it, the property allows it and nothing is stopped.</summary>
     public static AutomationMode Effective(AutomationMode requested, bool propertyLive, bool stopped) =>
         requested == AutomationMode.Live && propertyLive && !stopped ? AutomationMode.Live : AutomationMode.Simulate;
+}
+
+/// <summary>Sunrise and sunset from the standard sunrise equation (about a minute of accuracy), as UTC instants. Null in polar day or night.</summary>
+public static class SunTimes
+{
+    public static (DateTimeOffset Sunrise, DateTimeOffset Sunset)? For(DateOnly date, double latitude, double longitude)
+    {
+        static double Rad(double degrees) => degrees * Math.PI / 180;
+        static double Deg(double radians) => radians * 180 / Math.PI;
+        var n = date.DayNumber - new DateOnly(2000, 1, 1).DayNumber + 0.0008;
+        var mean = n - longitude / 360;
+        var anomaly = (357.5291 + 0.98560028 * mean) % 360;
+        var center = 1.9148 * Math.Sin(Rad(anomaly)) + 0.0200 * Math.Sin(Rad(2 * anomaly)) + 0.0003 * Math.Sin(Rad(3 * anomaly));
+        var ecliptic = (anomaly + center + 180 + 102.9372) % 360;
+        var transit = 2451545.0 + mean + 0.0053 * Math.Sin(Rad(anomaly)) - 0.0069 * Math.Sin(Rad(2 * ecliptic));
+        var declination = Math.Asin(Math.Sin(Rad(ecliptic)) * Math.Sin(Rad(23.4397)));
+        var cosHour = (Math.Sin(Rad(-0.833)) - Math.Sin(Rad(latitude)) * Math.Sin(declination)) / (Math.Cos(Rad(latitude)) * Math.Cos(declination));
+        if (cosHour is < -1 or > 1 || !double.IsFinite(cosHour)) return null;
+        var hour = Deg(Math.Acos(cosHour)) / 360;
+        static DateTimeOffset Instant(double julian) => DateTimeOffset.UnixEpoch + TimeSpan.FromDays(julian - 2440587.5);
+        return (Instant(transit - hour), Instant(transit + hour));
+    }
+}
+
+public static class AutomationWindows
+{
+    /// <summary>
+    /// The window on the local date of <paramref name="now"/>: sun-based when asked for and the coordinates are known (and the sun rises),
+    /// otherwise the fixed local times. Sun is true when the sun times were used.
+    /// </summary>
+    public static (DateTimeOffset Start, DateTimeOffset End, bool Sun) For(AutomationWindow window, DateTimeOffset now, TimeZoneInfo zone,
+        double? latitude, double? longitude)
+    {
+        var local = TimeZoneInfo.ConvertTime(now, zone);
+        var date = DateOnly.FromDateTime(local.DateTime);
+        if (window.Sun && latitude is { } lat && longitude is { } lon && SunTimes.For(date, lat, lon) is { } sun)
+        {
+            var start = sun.Sunrise + TimeSpan.FromMinutes(window.AfterSunriseMinutes);
+            var end = sun.Sunset - TimeSpan.FromMinutes(window.BeforeSunsetMinutes);
+            if (start < end) return (start, end, true);
+        }
+        var day = date.ToDateTime(TimeOnly.MinValue);
+        return (AutomationSchedules.Resolve(day + (AutomationRules.ParseTime(window.From) ?? TimeSpan.FromHours(10)), zone),
+            AutomationSchedules.Resolve(day + (AutomationRules.ParseTime(window.To) ?? TimeSpan.FromHours(16)), zone), false);
+    }
+
+    public static bool Inside(AutomationWindow? window, DateTimeOffset now, TimeZoneInfo zone, double? latitude, double? longitude)
+    {
+        if (window is null) return true;
+        var (start, end, _) = For(window, now, zone, latitude, longitude);
+        return now >= start && now < end;
+    }
+}
+
+/// <summary>A watch with its value before the episode and its limit, stored on the episode when it starts.</summary>
+public sealed record EffectBaseline(int ActionIndex, long DeviceId, string Label, IReadOnlyList<SignalRef> Signals, EffectDirection Direction,
+    double? Baseline, double Limit, string? Unit = null);
+
+/// <summary>The current sum of a watch's signals and the oldest reading in it; Sum is null when a reading is missing, stale or invalid.</summary>
+public sealed record EffectReading(double? Sum, DateTimeOffset? Oldest);
+
+public enum EffectOutcome { Waiting, Passed, Failed }
+
+public static class EffectChecks
+{
+    public static double Limit(EffectWatch watch, double devicePower) => watch.MaxChange ?? watch.MaxChangeFraction!.Value * devicePower;
+
+    /// <summary>
+    /// Evaluates a due effect check. Only readings taken after the action settled count; until they exist the check waits, and after the grace
+    /// period it fails. A watch fails when its sum moved in its direction by more than its limit.
+    /// </summary>
+    public static (EffectOutcome Outcome, string Detail) Evaluate(IReadOnlyList<EffectBaseline> watches, Func<EffectBaseline, EffectReading> read,
+        DateTimeOffset appliedAt, DateTimeOffset dueAt, DateTimeOffset now)
+    {
+        if (now < dueAt) return (EffectOutcome.Waiting, "");
+        var details = new List<string>();
+        foreach (var watch in watches)
+        {
+            if (watch.Baseline is not { } before) return (EffectOutcome.Failed, $"{watch.Label}: няма стойност преди епизода");
+            var reading = read(watch);
+            if (reading.Sum is not { } after || reading.Oldest is not { } oldest || oldest < appliedAt + AutomationLimits.EffectSettle)
+            {
+                if (now < dueAt + AutomationLimits.EffectReadingGrace) return (EffectOutcome.Waiting, "");
+                return (EffectOutcome.Failed, $"{watch.Label}: няма нови данни след действието");
+            }
+            var change = watch.Direction == EffectDirection.Rise ? after - before : before - after;
+            var unit = watch.Unit ?? "W";
+            var text = $"{watch.Label}: {(change >= 0 ? "+" : "−")}{Math.Abs(change):0} {unit} (граница {watch.Limit:0} {unit})";
+            if (change > watch.Limit) return (EffectOutcome.Failed, text);
+            details.Add(text);
+        }
+        return (EffectOutcome.Passed, string.Join("; ", details));
+    }
 }
