@@ -65,3 +65,17 @@ Date: 2026-12-05
 
 КРАЙ
 - Обнови прогреса с обобщение: какво е готово (с commit hash-ове), какво е пропуснато и защо, какво трябва да направя ръчно (миграции, настройки, решения).
+
+## Execution summary
+
+- Points 1–4 and 6–8 were committed one by one (`4979733`, `3ea7016`, `015fac1`, `6258776`, `7d896e9`, `cfd7422`, `77e3eed`). Point 0 was read-only. Point 5 needed no code: episodes, restore, the effect check and the surplus template were already shipped in 0084/0085 and stay in simulation.
+- **Shared offline rule:** "Офлайн от …" everywhere; ONECTA's cached values are no longer fresh when the device is offline.
+- **Device names:** labelled with provider and type in mixed lists.
+- **Energy report:** one definition for solar share and grid independence; counters that disagree with integrated power are flagged as suspicious.
+- **Automations UI:** rule texts in Bulgarian; templates only under Automations; the surplus rule is found by template.
+- **eWeLink card:** chip „оценка X%“ / „няма данни“.
+- **Dashboard:** two-line labels, full-width stable grid, the shared toggle.
+- **Devices:** compact rows with a ⋯ menu.
+- **eWeLink fix:** an unacknowledged `uiActive` no longer stops electrical reporting until restart.
+- See the [progress](../../prompt-results/overnight-2026-12-05-progress.md) and the [result](../../prompt-results/0087-overnight-data-automation-ui-fixes-result.md).
+
