@@ -14,6 +14,10 @@ import {
 import type { Property } from '../../shared/types'
 import { Button, Card, Input } from '../../shared/ui'
 import { useNotificationReads } from '../alerts/NotificationCenter'
+import { deviceLabel } from '../../shared/deviceLabels'
+
+/** The report lists eWeLink relays (power integration) and the Daikin heat pump (ONECTA consumption). */
+const reportKinds: Record<string, string> = { ewelink: 'smartswitch', daikin: 'heatpump' }
 
 type Period = 'day' | 'week'
 const periods: readonly (readonly [Period, string])[] = [['day', 'Ден'], ['week', 'Седмица']]
@@ -170,7 +174,7 @@ function Devices({ day }: { day: EnergyDay }) {
     <div className="table-scroll"><table className="rules-table">
       <thead><tr><th>Устройство</th><th>Консумация</th><th>Източник</th></tr></thead>
       <tbody>{[...day.devices].sort((a, b) => (b.energy.kwh ?? -1) - (a.energy.kwh ?? -1)).map(device => <tr key={device.deviceId}>
-        <td>{device.name}</td><td>{kwhText(device.energy)}</td>
+        <td>{deviceLabel({ name: device.name, provider: device.provider, kind: reportKinds[device.provider] })}</td><td>{kwhText(device.energy)}</td>
         <td>{device.energy.source === 'measured' ? 'измерено' : device.energy.source === 'estimated' ? '' : 'няма данни'} <Marks amount={device.energy} /></td>
       </tr>)}</tbody>
     </table></div>

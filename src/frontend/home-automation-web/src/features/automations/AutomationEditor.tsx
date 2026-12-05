@@ -9,6 +9,7 @@ import {
 import type { Property } from '../../shared/types'
 import { Button, Card, Input } from '../../shared/ui'
 import { GroupEditor } from '../alerts/RuleEditor'
+import { deviceLabel } from '../../shared/deviceLabels'
 
 export function emptyAutomation(): AutomationRuleInput {
   return {
@@ -369,7 +370,7 @@ function ActionsEditor({ actions, devices, episode, label, hintId, index, onChan
             set(at, { deviceId: Number(event.target.value), operation, value: defaultValue(next, operation), restore })
           }}>
           {eligible.map(item => <option key={item.deviceId} value={item.deviceId} disabled={!item.allowAutomation && item.deviceId !== action.deviceId}>
-            {item.name}{item.allowAutomation ? '' : ' — автоматизацията не е разрешена'}</option>)}
+            {deviceLabel(item)}{item.allowAutomation ? '' : ' — автоматизацията не е разрешена'}</option>)}
         </select></label>
         <label>Операция<select className="input select-input" value={action.operation}
           onChange={event => {
@@ -398,7 +399,7 @@ function ActionsEditor({ actions, devices, episode, label, hintId, index, onChan
             onChange={event => set(at, { ...action, restoreValue: event.target.value.trim() || null })} /></label>)}
         {episode && action.check && <EffectCheckEditor check={action.check} index={index}
           onChange={check => set(at, { ...action, check })} />}
-        {device && !device.allowAutomation && <p className="automation-warning wide">{device.name} не разрешава автоматизация; действието ще се пропуска.</p>}
+        {device && !device.allowAutomation && <p className="automation-warning wide">{deviceLabel(device)} не разрешава автоматизация; действието ще се пропуска.</p>}
         <Button variant="ghost" onClick={() => set(at, null)}>Премахни действието</Button>
       </div>
     })}

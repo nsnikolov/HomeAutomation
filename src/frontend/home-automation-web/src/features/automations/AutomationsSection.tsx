@@ -14,6 +14,7 @@ import { Badge, Button, Card } from '../../shared/ui'
 import { AutomationEditor, emptyAutomation } from './AutomationEditor'
 import { RunHistory } from './RunHistory'
 import { EpisodeBanner, EpisodeHistory } from './Episodes'
+import { deviceLabel } from '../../shared/deviceLabels'
 
 /** The search parameter the alert templates use to open an automation template here: grid-outage or solar-surplus. */
 export const automationTemplateParam = 'automationTemplate'
@@ -98,7 +99,8 @@ export function AutomationsSection({ property }: { property: Property }) {
     setParams(current => { const next = new URLSearchParams(current); next.delete(automationTemplateParam); return next }, { replace: true })
   }, [requested, templates.data, devices.data, catalog.data, setParams])
   const labels = useMemo(() => signalIndex(catalog.data ?? []).labels, [catalog.data])
-  const names = useMemo(() => new Map((devices.data ?? []).map(device => [device.deviceId, device.name])), [devices.data])
+  const names = useMemo(() => new Map((devices.data ?? []).map(device => [device.deviceId, deviceLabel(device)])), [devices.data])
+  const targets = useMemo(() => new Map((devices.data ?? []).map(device => [device.deviceId, device])), [devices.data])
   const families = useMemo(() => new Map((overview.data?.incidentFamilies ?? []).map(family => [family.key, family.label])), [overview.data])
   const refresh = () => client.invalidateQueries({ queryKey: automationKeys.all(property.id) })
   const toggle = useMutation({
@@ -167,7 +169,7 @@ export function AutomationsSection({ property }: { property: Property }) {
         </tr>)}</tbody>
       </table></div>}
 
-    <EpisodeHistory property={property} />
+    <EpisodeHistory property={property} devices={targets} />
     <RunHistory property={property} rules={data.rules} devices={devices.data ?? []} />
 
     <ConfirmDialog open={deleting !== null} title={`Да изтрия ли „${deleting?.name ?? ''}“?`} confirmLabel="Изтрий" destructive

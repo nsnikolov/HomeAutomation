@@ -6,6 +6,7 @@ import {
 import { formatDateTime, formatWhen } from '../../shared/dates'
 import type { Property } from '../../shared/types'
 import { Badge, Card } from '../../shared/ui'
+import { deviceLabel } from '../../shared/deviceLabels'
 
 const open = (entry: EpisodeEntry) => entry.status === 'applied' || entry.status === 'restoring' || entry.status === 'retry'
 
@@ -43,7 +44,10 @@ function restoreText(entry: EpisodeEntry) {
 }
 
 /** Recent episodes as groups: start → actions → end → restore, and for every device before / applied / restored or why not. */
-export function EpisodeHistory({ property }: { property: Property }) {
+/** `devices` adds the provider and type to each name (“Бойлер · eWeLink реле”), so equal names stay apart. */
+export function EpisodeHistory({ property, devices }: {
+  property: Property; devices?: ReadonlyMap<number, { provider: string; kind: string }>
+}) {
   const episodes = useQuery({ queryKey: [...automationKeys.all(property.id), 'episodes'], queryFn: ({ signal }) => automationsApi.episodes(property.id, signal),
     retry: false })
   if (episodes.isPending) return <p role="status">Зареждане на епизодите…</p>
@@ -68,7 +72,7 @@ export function EpisodeHistory({ property }: { property: Property }) {
         : <div className="table-scroll"><table className="rules-table">
           <thead><tr><th>Устройство</th><th>Операция</th><th>Преди</th><th>Направено</th><th>При възстановяване</th><th>Връщане</th></tr></thead>
           <tbody>{episode.entries.map(entry => <tr key={`${entry.deviceId}:${entry.operation}`}>
-            <td>{entry.deviceName}{entry.stage > 0 && <small className="muted"> · стъпка {entry.stage}</small>}</td>
+            <td>{deviceLabel({ ...devices?.get(entry.deviceId), name: entry.deviceName })}{entry.stage > 0 && <small className="muted"> · стъпка {entry.stage}</small>}</td>
             <td>{operationLabels[entry.operation]}</td>
             <td>{entry.before ?? '—'}</td>
             <td>{entry.applied} <small className="muted">{formatWhen(entry.appliedAt, property.timeZone)}</small></td>

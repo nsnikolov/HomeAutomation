@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+﻿import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
@@ -71,8 +71,8 @@ it('shows the simulation status, rules with their trigger and actions, and stops
   expect(await screen.findByText('Автоматизации: само симулация')).toHaveAttribute('data-tone', 'warn')
   const row = (await screen.findAllByText(rule.name)).map(element => element.closest('tr')).find(Boolean)!
   expect(row).toHaveTextContent('Инцидент „Grid power unavailable“ се отвори')
-  expect(row).toHaveTextContent('Boiler: изключи')
-  expect(row).toHaveTextContent('Cooker: изключи')
+  expect(row).toHaveTextContent('Boiler · eWeLink реле: изключи')
+  expect(row).toHaveTextContent('Cooker · eWeLink реле: изключи')
   expect(row).toHaveTextContent('Симулация')
   expect(row).toHaveTextContent('Cooker does not allow automation yet')
 
@@ -148,8 +148,8 @@ it('edits a schedule automation: only allowed devices can be chosen, live stays 
   fireEvent.click(screen.getByRole('button', { name: 'Добави действие' }))
   const action = within(screen.getByRole('group', { name: 'Действие 1' }))
   const device = action.getByLabelText('Устройство')
-  expect(within(device).getByRole('option', { name: 'Boiler' })).toBeEnabled()
-  expect(within(device).getByRole('option', { name: 'Cooker — автоматизацията не е разрешена' })).toBeDisabled()
+  expect(within(device).getByRole('option', { name: 'Boiler · eWeLink реле' })).toBeEnabled()
+  expect(within(device).getByRole('option', { name: 'Cooker · eWeLink реле — автоматизацията не е разрешена' })).toBeDisabled()
   expect(within(device).queryByRole('option', { name: /Altherma/ })).not.toBeInTheDocument()
   expect(screen.getByText(/Разреши автоматизация/)).toBeInTheDocument()
   fireEvent.change(action.getByLabelText('Стойност'), { target: { value: 'off' } })
@@ -276,11 +276,11 @@ it('shows an active episode banner and the episode history with before, applied 
   const closed = within(history).getAllByRole('region').find(card => card.textContent?.includes('Приключен'))!
   expect(closed).toHaveTextContent('Начало 03.12.2026, 20:00 → край 03.12.2026, 20:40 → върнато 03.12.2026, 20:42')
   expect(closed).toHaveTextContent('връщането е прекъснато 1×')
-  const boiler = within(closed).getByText('Бойлер').closest('tr')!
+  const boiler = (await within(closed).findByText('Бойлер · eWeLink реле')).closest('tr')!
   expect(boiler).toHaveTextContent('Захранване')
   expect(boiler).toHaveTextContent('Върни предишното')
   expect(boiler).toHaveTextContent('Не е върнато · Устройството е променено ръчно по време на епизода')
-  expect(within(closed).getByText('Печка').closest('tr')).toHaveTextContent('Оставено · Настроено да не се връща')
+  expect(within(closed).getByText('Печка · eWeLink реле').closest('tr')).toHaveTextContent('Оставено · Настроено да не се връща')
   expect(history).not.toHaveTextContent(/UTC|GMT/)
 })
 

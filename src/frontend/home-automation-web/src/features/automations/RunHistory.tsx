@@ -7,6 +7,7 @@ import {
 import { formatDateTime } from '../../shared/dates'
 import type { Property } from '../../shared/types'
 import { Badge, Card } from '../../shared/ui'
+import { deviceLabel } from '../../shared/deviceLabels'
 
 const resultTone: Record<AutomationResult, string> = {
   wouldRun: 'tone-info', wouldRestore: 'tone-info', sent: 'tone-info', confirmed: 'tone-ok', failed: 'tone-alarm', skipped: 'tone-neutral',
@@ -31,14 +32,14 @@ export function RunHistory({ property, rules, devices }: { property: Property; r
     queryKey: [...automationKeys.all(property.id), 'runs', filters],
     queryFn: ({ signal }) => automationsApi.runs(property.id, filters, signal), retry: false,
   })
-  const names = new Map(devices.map(device => [device.deviceId, device.name]))
+  const names = new Map(devices.map(device => [device.deviceId, deviceLabel(device)]))
   return <section aria-label="История на изпълненията" className="automation-history">
     <div className="filters">
       <h2>История на изпълненията</h2>
       <label>Правило<select className="input select-input" value={ruleId} onChange={event => setRuleId(event.target.value)}>
         <option value="">Всички</option>{rules.map(rule => <option key={rule.id} value={rule.id}>{rule.name}</option>)}</select></label>
       <label>Устройство<select className="input select-input" value={deviceId} onChange={event => setDeviceId(event.target.value)}>
-        <option value="">Всички</option>{devices.map(device => <option key={device.deviceId} value={device.deviceId}>{device.name}</option>)}</select></label>
+        <option value="">Всички</option>{devices.map(device => <option key={device.deviceId} value={device.deviceId}>{deviceLabel(device)}</option>)}</select></label>
       <label>Резултат<select className="input select-input" value={result} onChange={event => setResult(event.target.value)}>
         <option value="">Всички</option>
         {(Object.keys(resultLabels) as AutomationResult[]).map(value => <option key={value} value={value}>{resultLabels[value]}</option>)}
@@ -53,7 +54,7 @@ export function RunHistory({ property, rules, devices }: { property: Property; r
               <td>{formatDateTime(run.occurredAt, property.timeZone)}</td>
               <td>{run.ruleName}</td>
               <td title={run.trigger?.summary}>{triggerLabel(run, property.timeZone)}</td>
-              <td>{actionText(run, new Map([...names, [run.deviceId, run.deviceName]]))}</td>
+              <td>{actionText(run, new Map([[run.deviceId, run.deviceName], ...names]))}</td>
               <td>{run.mode === 'live' ? 'Изпълнение' : 'Симулация'}</td>
               <td><Badge className={resultTone[run.result]}>{resultLabels[run.result]}</Badge></td>
               <td>{run.reason ? <>{reasonLabels[run.reason] ?? run.reason}{run.reasonDetail && <small className="muted"> · {run.reasonDetail}</small>}</> : '—'}</td>

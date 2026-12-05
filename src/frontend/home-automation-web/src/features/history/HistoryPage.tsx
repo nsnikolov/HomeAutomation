@@ -11,6 +11,7 @@ import { metricLabels } from '../Devices'
 import {
   BucketTable, EnergyChart, MeasurementChart, QualityStrip, RawChart, RelayChart, ReplacementList, SummaryStats, type ComparisonSeries,
 } from './HistoryCharts'
+import { deviceLabel } from '../../shared/deviceLabels'
 import {
   bucketRows, formatInstant, historyWindow, isEnergyMetric, localInput, monthly, rawPointLimit, rawRows, replacementMarkers, summarize,
   type HistoryWindow, type RangePreset, type ViewResolution,
@@ -68,7 +69,7 @@ export function HistoryPage({ property }: { property: Property }) {
     <Card className="history-filters">
       <label>Logical device<select className="input select-input" value={device.id}
         onChange={event => update({ device: event.target.value, metric: null, channel: null, compare: null, stream: null })}>
-        {available.map(item => <option key={item.id} value={item.id}>{item.name}{item.archivedAt ? ' (archived)' : ''}</option>)}
+        {available.map(item => <option key={item.id} value={item.id}>{deviceLabel({ name: item.name, provider: item.current[0]?.provider })}{item.archivedAt ? ' (archived)' : ''}</option>)}
       </select></label>
       <label>Measurement<select className="input select-input" value={`${metric.channelKey}|${metric.metric}`} onChange={event => {
         const [channel, value] = event.target.value.split('|')
@@ -261,8 +262,8 @@ function Sources({ history, timeZone }: { history: LogicalHistory; timeZone: str
   const shown = history.segments.filter(segment => Date.parse(segment.from) < Date.parse(history.to) && (segment.to === null || Date.parse(segment.to) > Date.parse(history.from)))
   if (shown.length === 0) return null
   return <details className="history-sources">
-    <summary>{shown.length === 1 ? `Source: ${shown[0].deviceName}` : `Sources: ${shown.length} physical devices`}</summary>
-    <ul>{shown.map(segment => <li key={segment.assignmentId}>{segment.deviceName}
+    <summary>{shown.length === 1 ? `Source: ${deviceLabel({ name: shown[0].deviceName, provider: shown[0].source })}` : `Sources: ${shown.length} physical devices`}</summary>
+    <ul>{shown.map(segment => <li key={segment.assignmentId}>{deviceLabel({ name: segment.deviceName, provider: segment.source })}
       {segment.source ? ` · ${segment.source}` : ''} · {segment.from.startsWith('1970-01-01') ? 'since its first reading' : `from ${formatInstant(Date.parse(segment.from), timeZone)}`}
       {segment.to ? ` until ${formatInstant(Date.parse(segment.to), timeZone)}` : ''}</li>)}</ul>
   </details>
