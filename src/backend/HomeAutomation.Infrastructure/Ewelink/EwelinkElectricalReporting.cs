@@ -417,12 +417,9 @@ internal sealed class EwelinkElectricalCollector(EwelinkElectricalReporting elec
                 }
                 catch (TimeoutException)
                 {
-                    if (!electrical.Collecting)
-                    {
-                        await StopAsync("activationUnconfirmed", null);
-                        break;
-                    }
-                    // uiActive only opens a reporting window, so a lost acknowledgement is safe to retry after back-off.
+                    // uiActive only opens a reporting window, so a lost acknowledgement is safe to retry after back-off, with
+                    // or without background collection. Viewer-only mode used to stop activation for the whole process here,
+                    // which froze every meter's power until a restart after a single slow reply (prompt 0087, point 8).
                     var streak = electrical.Failed(target.ExternalId, new("activationUnconfirmed"));
                     stats.Count("activationUnconfirmed");
                     trace?.Count("activationUnconfirmed");

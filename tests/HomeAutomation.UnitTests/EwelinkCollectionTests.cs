@@ -342,15 +342,29 @@ public sealed class EwelinkCollectionTests
         Assert.False(state.IsStopped);
         Assert.Equal("activationUnconfirmed", state.Status(Meter(host.Sent.First())).Status);
 
-        // Viewer-only mode keeps the original conservative behaviour: an unconfirmed command stops activation.
+        // Viewer-only mode now backs off per meter too: an unconfirmed command never stops activation for the process, the
+        // meter shows activationUnconfirmed only while its back-off lasts, and repeated losses reconnect the socket.
         var viewerOnly = new EwelinkElectricalReporting(clock);
-        Assert.True(viewerOnly.View(Owner, 1, Guid.NewGuid(), true));
+        var tab = Guid.NewGuid();
+        Assert.True(viewerOnly.View(Owner, 1, tab, true));
         var viewed = new FixtureHost(viewerOnly, ["m1"], _ => null, viewed: true);
-        using var view = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        var run = new EwelinkElectricalCollector(viewerOnly, new(clock), clock, NullLogger.Instance).RunAsync(Owner, viewed, null!, view.Token);
-        while (!viewerOnly.IsStopped) await Task.Delay(10, view.Token);
-        await view.CancelAsync();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+        using var view = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var started = clock.GetUtcNow();
+        // The open page renews its viewing lease (every 10 s in the browser); here as often as the fast test clock needs.
+        using var leaving = new CancellationTokenSource();
+        var renewing = Task.Run(async () =>
+        {
+            while (!leaving.IsCancellationRequested) { viewerOnly.View(Owner, 1, tab, true); await Task.Delay(5); }
+        });
+        var lost = await Assert.ThrowsAsync<EwelinkFailure>(() =>
+            new EwelinkElectricalCollector(viewerOnly, new(clock), clock, NullLogger.Instance).RunAsync(Owner, viewed, null!, view.Token));
+        await leaving.CancelAsync();
+        await renewing;
+        Assert.Equal("activationUnconfirmed", lost.Status);
+        Assert.False(viewerOnly.IsStopped);
+        Assert.Equal(EwelinkElectricalReporting.UnconfirmedLimit, viewed.Sent.Count);
+        // Each retry waited for the meter's back-off (1, then 2 minutes), so a slow provider gets fewer sends, not more.
+        Assert.True(clock.GetUtcNow() >= started.AddMinutes(3), "The viewer path retried before the meter's back-off ended.");
         Assert.Equal("activationUnconfirmed", viewerOnly.Status(Meter("m1")).Status);
     }
 

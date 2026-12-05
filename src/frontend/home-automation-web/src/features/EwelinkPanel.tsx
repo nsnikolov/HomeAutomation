@@ -32,7 +32,7 @@ const electricalStatuses = {
   awaitingReport: 'Отчитането е прието; чака промяна на измерването.',
   receivingReports: 'Получава живи отчети за мощност.',
   activationRejected: 'CoolKit отказа отчитането на мощност.',
-  activationUnconfirmed: 'CoolKit не потвърди отчитането на мощност.',
+  activationUnconfirmed: 'CoolKit не потвърди отчитането на мощност. Нов опит след малко.',
   scheduledCollection: 'Фоновото събиране е включено; следващият прозорец е насрочен.',
   deviceUnavailable: 'Устройството не отговори за отчитане на мощност. Нов опит по-късно.',
 }
