@@ -77,6 +77,14 @@ export function formatRelative(value: Value, now: number = Date.now()) {
   return hours < 48 ? `преди ${hours} ч` : `преди ${Math.floor(hours / 24)} дни`
 }
 
+/** Like {@link formatRelative}, with seconds under a minute: “преди 20 s”, “преди 6 мин”. */
+export function formatAge(value: Value, now: number = Date.now()) {
+  const time = value instanceof Date ? value.getTime() : typeof value === 'number' ? value : value ? Date.parse(value) : Number.NaN
+  if (!Number.isFinite(time)) return null
+  const seconds = Math.max(0, Math.floor((now - time) / 1000))
+  return seconds < 60 ? `преди ${seconds} s` : formatRelative(time, now)
+}
+
 /** “30.11.2026” ⇄ “2026-11-30” for the date fields; null when the text is not a real dd.mm.yyyy date. */
 export function parseDisplayDate(text: string) {
   const match = /^\s*(\d{1,2})\.(\d{1,2})\.(\d{4})\s*$/.exec(text)

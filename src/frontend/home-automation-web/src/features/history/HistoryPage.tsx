@@ -67,7 +67,7 @@ export function HistoryPage({ property }: { property: Property }) {
     {heading}
     <Card className="history-filters">
       <label>Logical device<select className="input select-input" value={device.id}
-        onChange={event => update({ device: event.target.value, metric: null, channel: null, compare: null })}>
+        onChange={event => update({ device: event.target.value, metric: null, channel: null, compare: null, stream: null })}>
         {available.map(item => <option key={item.id} value={item.id}>{item.name}{item.archivedAt ? ' (archived)' : ''}</option>)}
       </select></label>
       <label>Measurement<select className="input select-input" value={`${metric.channelKey}|${metric.metric}`} onChange={event => {
@@ -90,7 +90,8 @@ export function HistoryPage({ property }: { property: Property }) {
       {preset === 'custom' && <CustomRange property={property} value={custom} onApply={value => { setAnchor(Date.now()); update({ ...value, res: null }) }} />}
     </Card>
     {'error' in window ? <p role="alert">{window.error}</p> : <>
-      <HistoryView property={property} choice={{ device, metric }} window={window} compared={compared} />
+      <HistoryView property={property} choice={{ device, metric }} window={window} compared={compared}
+        stream={params.get('stream')} onStream={stream => update({ stream })} />
       {window.resolution !== 'raw' && comparable.length > 0 && (metric.aggregation === 'gauge' || isEnergyMetric(metric.aggregation)) &&
         <ComparePicker choices={comparable} selected={compared} onChange={value => update({ compare: value.map(item => `${item.device.id}:${item.metric.channelKey}`).join(',') || null })} />}
     </>}
@@ -123,14 +124,20 @@ function ComparePicker({ choices, selected, onChange }: { choices: Choice[]; sel
   </Card>
 }
 
-function request(choice: Choice, window: HistoryWindow, resolution?: 'hour'): LogicalHistoryRequest {
-  const base = { channel: choice.metric.channelKey, metric: choice.metric.metric }
+/** Names of the telemetry streams a segment can offer. */
+const streamLabels: Record<string, string> = {
+  daikin: 'ONECTA (облак)', 'daikin-local': 'Локално (LAN)', tuya: 'Tuya snapshot', 'tuya-sensor-report': 'Tuya sensor reports',
+  ewelink: 'eWeLink', growatt: 'Growatt',
+}
+
+function request(choice: Choice, window: HistoryWindow, resolution?: 'hour', source?: string | null): LogicalHistoryRequest {
+  const base = { channel: choice.metric.channelKey, metric: choice.metric.metric, ...(source ? { source } : {}) }
   return resolution ? { ...base, resolution, from: new Date(window.start).toISOString(), to: new Date(window.end).toISOString() }
     : { ...base, ...window.request }
 }
 
-function useHistory(property: Property, choice: Choice, window: HistoryWindow, enabled = true, resolution?: 'hour') {
-  const body = request(choice, window, resolution)
+function useHistory(property: Property, choice: Choice, window: HistoryWindow, enabled = true, resolution?: 'hour', source?: string | null) {
+  const body = request(choice, window, resolution, source)
   return useQuery({
     queryKey: ['property', property.id, 'logical-history', choice.device.id, body],
     queryFn: ({ signal }) => api.logicalHistory(property.id, choice.device.id, body, signal),
@@ -138,9 +145,11 @@ function useHistory(property: Property, choice: Choice, window: HistoryWindow, e
   })
 }
 
-function HistoryView({ property, choice, window, compared }: { property: Property; choice: Choice; window: HistoryWindow; compared: Choice[] }) {
-  const primary = useHistory(property, choice, window)
-  const summarySource = useHistory(property, choice, window, window.resolution === 'raw', 'hour')
+function HistoryView({ property, choice, window, compared, stream = null, onStream }: {
+  property: Property; choice: Choice; window: HistoryWindow; compared: Choice[]; stream?: string | null; onStream?: (stream: string | null) => void
+}) {
+  const primary = useHistory(property, choice, window, true, undefined, stream)
+  const summarySource = useHistory(property, choice, window, window.resolution === 'raw', 'hour', stream)
   const comparisons = useQueries({ queries: compared.map(item => {
     const body = request(item, window)
     return {
@@ -179,6 +188,7 @@ function HistoryView({ property, choice, window, compared }: { property: Propert
     <div className="card-heading"><div><h2>{title}</h2>
       <p>{resolutionLabels[window.resolution]} · {formatInstant(window.start, property.timeZone)} to {formatInstant(window.end, property.timeZone)}
         {history.unit ? ` · ${history.unit}` : ''}</p></div></div>
+    <StreamPicker history={history} stream={stream} onStream={onStream} />
     <Sources history={history} timeZone={property.timeZone} />
     {unsupported.map(segment => <p key={segment.assignmentId} className="notice" role="note">
       {segment.deviceName} {segment.status === 'ambiguous' ? 'reports this measurement on several endpoints' : 'does not report this measurement'}
@@ -230,6 +240,21 @@ function RawSection({ history, window, property, markers, title }: {
     {history.nextAfter && <p className="muted" role="note">Showing the first {rawPointLimit.toLocaleString()} readings. Choose hourly resolution to see the whole range.</p>}
     <p className="muted">Lines break where readings are further apart than the source's reporting interval and at device replacements.</p>
   </>
+}
+
+/**
+ * Choice of stream when a device reports the metric through more than one (ONECTA and the local Daikin adapter). The preferred
+ * stream is the default; an alternative applies where an assignment has it, other assignments keep their preferred stream.
+ */
+function StreamPicker({ history, stream, onStream }: { history: LogicalHistory; stream: string | null; onStream?: (stream: string | null) => void }) {
+  const offered = [...new Set(history.segments.flatMap(segment => segment.sources ?? []))]
+  if (offered.length < 2 || !onStream) return null
+  const preferred = history.segments.map(segment => segment.sources?.[0]).find(Boolean) ?? offered[0]
+  return <label className="history-stream">Поток<select className="input select-input" value={stream ?? ''}
+    onChange={event => onStream(event.target.value || null)}>
+    <option value="">Предпочитан · {streamLabels[preferred] ?? preferred}</option>
+    {offered.filter(source => source !== preferred).map(source => <option key={source} value={source}>{streamLabels[source] ?? source}</option>)}
+  </select></label>
 }
 
 function Sources({ history, timeZone }: { history: LogicalHistory; timeZone: string }) {

@@ -11,6 +11,8 @@ import type {
 export type LogicalHistoryRequest = {
   channel: string; metric: string; resolution: 'raw' | 'hour' | 'day'
   from?: string; to?: string; fromDate?: string; toDate?: string; limit?: number
+  /** An alternative stream such as `daikin-local`; omitted for each assignment's preferred stream. */
+  source?: string
 }
 
 export class ApiError extends Error {

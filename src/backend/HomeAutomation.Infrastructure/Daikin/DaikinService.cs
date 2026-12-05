@@ -11,7 +11,15 @@ public sealed record DaikinDeviceView(string Id, string Name, string Model, long
     DateTimeOffset ObservedAt, DateTimeOffset? SourceAt, ReadingQuality Quality, string? Power, string? Mode,
     decimal? Indoor, decimal? Outdoor, decimal? Target, decimal? Humidity, decimal? Fan, string? FanMode,
     string? Fault, DaikinControls Controls, DaikinOutcome? Command, DaikinEquipment Equipment, DaikinWater? Water,
-    DateTimeOffset? ProviderReceivedAt, IReadOnlyList<DaikinOutcome> OpenCommands);
+    DateTimeOffset? ProviderReceivedAt, IReadOnlyList<DaikinOutcome> OpenCommands,
+    string ReadingSource = DaikinReadingSources.Cloud, DateTimeOffset? ReadingAt = null, string? ReadingNote = null);
+
+/// <summary>Where the values on a Daikin card came from: the ONECTA cloud or the local LAN adapter.</summary>
+public static class DaikinReadingSources
+{
+    public const string Cloud = "cloud";
+    public const string Local = "local";
+}
 
 public sealed record DaikinHistorySeries(Metric Metric, IReadOnlyList<HistoryPoint> Points);
 public sealed record DaikinWaterHistory(int PollSeconds, IReadOnlyList<DaikinHistorySeries> Series);
@@ -39,12 +47,17 @@ public sealed class DaikinService
     private readonly ILogger<DaikinService> logger;
     private readonly IMonitoringDashboardNotifier dashboard;
     private readonly HeatPumpEnergyStore? energy;
+    private readonly DaikinLocal.DaikinLocalStatus? local;
+    private readonly DaikinLocal.DaikinLocalOptions? localOptions;
 
     internal DaikinService(DaikinOptions options, DaikinStore store, DaikinClient client, DaikinSecrets secrets,
         DaikinGate gate, DaikinConfirmationSchedule confirmation, TelemetryWriter telemetry, IMonitoringReader permissions,
-        TimeProvider clock, ILogger<DaikinService> logger, IMonitoringDashboardNotifier dashboard, HeatPumpEnergyStore? energy = null)
+        TimeProvider clock, ILogger<DaikinService> logger, IMonitoringDashboardNotifier dashboard, HeatPumpEnergyStore? energy = null,
+        DaikinLocal.DaikinLocalStatus? local = null, DaikinLocal.DaikinLocalOptions? localOptions = null)
     {
         this.energy = energy;
+        this.local = local;
+        this.localOptions = localOptions;
         this.options = options;
         this.store = store;
         this.client = client;
@@ -77,7 +90,8 @@ public sealed class DaikinService
             provider.GetRequiredService<DaikinConfirmationSchedule>(), provider.GetRequiredService<TelemetryWriter>(),
             provider.GetRequiredService<IMonitoringReader>(), provider.GetRequiredService<TimeProvider>(),
             provider.GetRequiredService<ILogger<DaikinService>>(), provider.GetRequiredService<IMonitoringDashboardNotifier>(),
-            provider.GetRequiredService<HeatPumpEnergyStore>()));
+            provider.GetRequiredService<HeatPumpEnergyStore>(), provider.GetService<DaikinLocal.DaikinLocalStatus>(),
+            provider.GetService<DaikinLocal.DaikinLocalOptions>()));
     }
 
     public string AuthorizationUrl(string state, string? challenge) => client.Authorize(state, challenge);
@@ -102,13 +116,22 @@ public sealed class DaikinService
                 device.Target, device.Humidity, device.Fan, device.FanMode, device.Fault,
                 device.Equipment == DaikinEquipment.AirConditioner ? device.Controls : DaikinMapping.ReadOnlyControls,
                 commands.FirstOrDefault(), device.Equipment, device.Water, device.ProviderReceivedAt,
-                commands.Where(command => DaikinCommandStatus.Open.Contains(command.Status)).ToArray());
+                commands.Where(command => DaikinCommandStatus.Open.Contains(command.Status)).ToArray(),
+                ReadingAt: device.ObservedAt);
+            if (row.PropertyId is not null && device.Equipment == DaikinEquipment.AirConditioner)
+                view = DaikinLocalView.Merge(view, LocalStatusFor(row.ExternalId), clock.GetUtcNow(),
+                    localOptions?.Freshness ?? new DaikinLocal.DaikinLocalOptions().Freshness);
             (row.PropertyId is null ? unassigned : devices).Add(view);
         }
         return new(manage || devices.Count > 0 ? account.Status : "unavailableForProperty",
             manage || devices.Count > 0 ? Utc(account.LastSuccess) : null, manage,
             manage && options.EnableWrites && account.Envelope is not null && account.Status == "connected", devices, unassigned);
     }
+
+    /// <summary>The local adapter's status for this ONECTA identity, while the adapter is enabled and lists the device.</summary>
+    private DaikinLocal.DaikinLocalDeviceStatus? LocalStatusFor(string externalId) =>
+        localOptions is { Enabled: true } && local?.ByExternalId(externalId) is { } status &&
+            localOptions.Devices.Any(device => device.DeviceId == status.DeviceId) ? status : null;
 
     public Task<DaikinWaterHistory> WaterHistoryAsync(long property, string id, CancellationToken ct) =>
         store.WaterHistoryAsync(property, id, ct);

@@ -117,6 +117,28 @@ describe('history page', () => {
     expect(screen.getByLabelText('Resolution')).toHaveValue('month')
   })
 
+  it('offers the local Daikin stream as an alternative to the preferred ONECTA history', async () => {
+    const both = { ...segment(40, 'Sturgel Kitchen', '1970-01-01T00:00:00Z', null), source: 'daikin', sources: ['daikin', 'daikin-local'] }
+    const read = vi.spyOn(api, 'logicalHistory').mockImplementation(async (_, id, request) =>
+      history(id, request, temperatureBuckets, { segments: [{ ...both, source: request.source ?? 'daikin' }] }))
+    view()
+    const picker = await screen.findByLabelText('Поток')
+    expect(picker).toHaveValue('')
+    expect(within(picker).getByRole('option', { name: 'Предпочитан · ONECTA (облак)' })).toBeInTheDocument()
+    expect(read.mock.calls.every(call => call[2].source === undefined)).toBe(true)
+    fireEvent.change(picker, { target: { value: 'daikin-local' } })
+    await waitFor(() => expect(read).toHaveBeenLastCalledWith(3, 4, expect.objectContaining({ source: 'daikin-local', metric: 'temperature' }),
+      expect.anything()))
+    expect(screen.getByLabelText('Поток')).toHaveValue('daikin-local')
+  })
+
+  it('shows no stream choice when the device has a single stream', async () => {
+    vi.spyOn(api, 'logicalHistory').mockImplementation(async (_, id, request) => history(id, request, temperatureBuckets))
+    view()
+    await screen.findByRole('heading', { name: 'Living room · Temperature' })
+    expect(screen.queryByLabelText('Поток')).not.toBeInTheDocument()
+  })
+
   it('applies a custom range entered in property-local time', async () => {
     const read = vi.spyOn(api, 'logicalHistory').mockImplementation(async (_, id, request) => history(id, request, temperatureBuckets))
     view()

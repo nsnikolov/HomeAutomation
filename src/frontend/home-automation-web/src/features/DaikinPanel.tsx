@@ -9,7 +9,7 @@ import { ActionMenu } from '../shared/ActionMenu'
 import { ConfirmDialog } from '../shared/ConfirmDialog'
 import { Button, Card } from '../shared/ui'
 import { humanize } from '../shared/utils'
-import { formatDateTime } from '../shared/dates'
+import { formatAge, formatDateTime } from '../shared/dates'
 import type { DaikinDevice, DaikinOutcome, DaikinRange, Property } from '../shared/types'
 import { AssignHere } from './AssignHere'
 import { HistoryChart } from './Energy'
@@ -140,9 +140,24 @@ function OutdoorLine({ device }: { device: DaikinDevice }) {
   </p>
 }
 
+/** “Локално · преди 20 s” or “Облак · преди 6 мин”; the tooltip says why and gives the full local time. */
+function ReadingSource({ device, timeZone, now }: { device: DaikinDevice; timeZone: string; now?: number }) {
+  const at = device.readingAt ?? device.observedAt
+  const local = device.readingSource === 'local'
+  const age = formatAge(at, now)
+  if (!age) return null
+  const title = [local ? 'Локален източник (LAN)' : 'Облак ONECTA', device.readingNote, `Данни от ${formatDateTime(at, timeZone)}`]
+    .filter(Boolean).join(' · ')
+  return <span className="daikin-chip reading-source" data-source={local ? 'local' : 'cloud'} title={title}>
+    {local ? 'Локално' : 'Облак'} · {age}
+  </span>
+}
+
 function sourceRows(device: DaikinDevice, timeZone: string): [string, ReactNode][] {
   return [
     ['Модел', device.model || '—'],
+    ['Източник', <>{device.readingSource === 'local' ? 'Локално (LAN, само четене)' : 'Облак ONECTA'}
+      {device.readingNote ? ` · ${device.readingNote}` : ''}</>],
     [device.sourceAt ? 'Наблюдение от устройството' : 'Снимка от облака', formatDateTime(device.observedAt, timeZone)],
     ...(device.sourceAt && device.providerReceivedAt
       ? [['Последно успешно четене', formatDateTime(device.providerReceivedAt, timeZone)] as [string, ReactNode]] : []),
@@ -270,7 +285,7 @@ function AirConditionerCard({ device, property, writes, detailed }: {
 
   return <Card className="device-card daikin-card" data-power={device.power === 'off' ? 'off' : undefined}>
     <CardHead icon={<AirVent size={20} />} name={device.name}
-      dot={<StatusDot tone={statusTone(device)} model={device.model} at={device.observedAt} timeZone={property.timeZone} />}>
+      dot={<StatusDot tone={statusTone(device)} model={device.model} at={device.readingAt ?? device.observedAt} timeZone={property.timeZone} />}>
       {supportedAc && automation.badge}
       {supportedAc && automation.items.length > 0 && <ActionMenu label={`Действия за ${device.name}`} items={automation.items} />}
       {supportedAc && !writes && <span className="daikin-lock" role="img" aria-label={lockReason} title={lockReason}>
@@ -283,6 +298,7 @@ function AirConditionerCard({ device, property, writes, detailed }: {
       </button>}
     </CardHead>
     {!supportedAc && <ReadOnlyChip />}
+    <ReadingSource device={device} timeZone={property.timeZone} />
     {supportedAc && automation.dialog}
     <ControlFeedback feedback={feedback('power')} dismiss={setDismissed} />
     {device.fault && <p className="daikin-chip" data-tone="alarm">Грешка {device.fault}</p>}

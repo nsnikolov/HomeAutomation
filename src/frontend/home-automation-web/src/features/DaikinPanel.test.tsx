@@ -427,3 +427,27 @@ describe('heat-pump consumption', () => {
     expect(intervalLabel({ localStart: '2026-11-30T00:00:00', localEnd: '2026-12-07T00:00:00' }, 'week')).toBe('30.11 – 06.12')
   })
 })
+
+describe('reading source', () => {
+  it('names the local LAN source with its age and explains a cloud fallback in the tooltip', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-21T12:00:20Z'))
+    const { rerender } = view({ ...device, readingSource: 'local', readingAt: '2026-11-21T12:00:00Z',
+      readingNote: 'Чете се директно от климатика в локалната мрежа.' })
+    const local = screen.getByText('Локално · преди 20 s')
+    expect(local).toHaveAttribute('data-source', 'local')
+    expect(local.getAttribute('title')).toContain('Локален източник (LAN)')
+    expect(local.getAttribute('title')).toContain('21.11.2026, 14:00')
+
+    vi.setSystemTime(new Date('2026-11-21T12:06:00Z'))
+    rerender(wrap(<DaikinDeviceCard device={{ ...device, readingSource: 'cloud', readingAt: '2026-11-21T12:00:00Z',
+      readingNote: 'Локалната връзка не е достъпна.' }} property={property} writes />))
+    const cloud = screen.getByText('Облак · преди 6 мин')
+    expect(cloud).toHaveAttribute('data-source', 'cloud')
+    expect(cloud.getAttribute('title')).toContain('Облак ONECTA · Локалната връзка не е достъпна.')
+    // A device without a local source still says where its values came from, and its controls stay as before.
+    rerender(wrap(<DaikinDeviceCard device={device} property={property} writes />))
+    expect(screen.getByText(/^Облак · преди/)).toBeInTheDocument()
+    expect(power()).toBeEnabled()
+  })
+})

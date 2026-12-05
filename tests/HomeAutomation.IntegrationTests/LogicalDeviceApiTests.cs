@@ -198,7 +198,8 @@ public sealed class LogicalDeviceApiTests(ApiTests.Host host) : IClassFixture<Ap
         public Task<LogicalChangeResult> RestoreAsync(long property, string user, long id, RestoreLogicalDevice command, CancellationToken ct) =>
             Task.FromResult(Change(property, user, "restore", id, 9));
 
-        public Task<LogicalHistoryRead> HistoryAsync(long property, long id, string channel, Metric metric, HistoryQuery query, CancellationToken ct)
+        public Task<LogicalHistoryRead> HistoryAsync(long property, long id, string channel, Metric metric, HistoryQuery query, CancellationToken ct,
+            string? source = null)
         {
             var hour = new DateTimeOffset(2026, 11, 26, 14, 0, 0, TimeSpan.Zero);
             return Task.FromResult(new LogicalHistoryRead(HistoryReadStatus.Found, new(id, "Living room", channel, metric, "°C",

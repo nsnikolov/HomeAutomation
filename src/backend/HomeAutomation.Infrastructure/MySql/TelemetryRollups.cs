@@ -31,7 +31,7 @@ public sealed class TelemetryHistoryOptions
 /// already apply to the same provider, so history and the current state agree on how long a reading stays valid.
 /// </summary>
 public sealed class TelemetryHoldPolicy(GrowattOptions growatt, DaikinOptions daikin, EwelinkOptions ewelink,
-    TuyaOptions tuya, SimulatorOptions simulator)
+    TuyaOptions tuya, SimulatorOptions simulator, DaikinLocal.DaikinLocalOptions? daikinLocal = null)
 {
     public static readonly TimeSpan Fallback = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan Minimum = TimeSpan.FromSeconds(10);
@@ -48,6 +48,8 @@ public sealed class TelemetryHoldPolicy(GrowattOptions growatt, DaikinOptions da
     {
         "growatt" => TimeSpan.FromSeconds(growatt.FreshnessSeconds),
         "daikin" => TimeSpan.FromMinutes(daikin.FreshMinutes),
+        // The local LAN adapter: two polls plus 30 seconds.
+        SourceSelection.DaikinLocal => (daikinLocal ?? new()).Freshness,
         "ewelink" when EwelinkElectricalReporting.IsElectrical(metric) => EwelinkSocketProtocol.Freshness,
         "ewelink" => TimeSpan.FromMinutes(ewelink.PollMinutes + 2),
         "tuya" or TuyaService.SensorReportSource => TimeSpan.FromMinutes(tuya.PollMinutes * 2 + 5),

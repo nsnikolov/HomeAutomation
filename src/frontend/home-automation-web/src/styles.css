@@ -690,6 +690,9 @@ h3 { font-size: .98rem; font-weight: 650; }
 .daikin-chip[data-tone="ok"] { background: var(--chip-ok-bg); color: var(--chip-ok-fg); }
 .daikin-chip[data-tone="warn"] { background: var(--chip-warn-bg); color: var(--chip-warn-fg); }
 .daikin-chip[data-tone="alarm"] { background: var(--chip-alarm-bg); color: var(--chip-alarm-fg); }
+/* Where a Daikin card's values came from: local LAN reads in the ok tone, the ONECTA cloud in the neutral chip. */
+.reading-source { font-weight: 600; }
+.reading-source[data-source="local"] { background: var(--chip-ok-bg); color: var(--chip-ok-fg); }
 .daikin-history-toggle { align-self: flex-start; }
 /* Details sit at the bottom so cards in one row line up. */
 .daikin-details { margin-top: auto; border-top: 1px solid #e8edf1; padding-top: 6px; font-size: .8rem; }

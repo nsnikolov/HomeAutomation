@@ -74,15 +74,17 @@ internal static class LogicalDeviceEndpoints
 
     private static async Task<IResult> HistoryAsync(long propertyId, long id, string? channel, string? metric, string? resolution,
         DateTimeOffset? from, DateTimeOffset? to, DateOnly? fromDate, DateOnly? toDate, DateTimeOffset? after, int? limit,
-        TimeProvider clock, ILogicalDevices store, CancellationToken ct)
+        TimeProvider clock, ILogicalDevices store, CancellationToken ct, string? source = null)
     {
         channel ??= LogicalDeviceRules.DefaultChannel;
+        if (source is not null && (source.Length > 32 || !source.All(character => char.IsAsciiLetterLower(character) || char.IsAsciiDigit(character) || character == '-')))
+            return Invalid("Use a valid source.");
         if (!LogicalDeviceRules.ValidChannel(channel)) return Invalid("Use a valid channel key.");
         if (metric is null || !HistoryEndpoints.TryMetric(metric, out var parsed)) return Invalid("Select a supported metric.");
         if (HistoryEndpoints.ValidateRange(new(null, null, null, null, parsed), resolution, from, to, fromDate, toDate, after, limit,
                 clock.GetUtcNow(), out var query) is { } problem)
             return problem;
-        var read = await store.HistoryAsync(propertyId, id, channel, parsed, query!, ct);
+        var read = await store.HistoryAsync(propertyId, id, channel, parsed, query!, ct, source);
         return read.Status switch
         {
             HistoryReadStatus.Found => Results.Ok(read.Result),

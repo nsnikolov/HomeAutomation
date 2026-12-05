@@ -14,3 +14,7 @@ TestResults/
 *.pfx
 *.p12
 coverage/
+# Local LAN probe results (device identifiers)
+tools/lan-probe/*.txt
+lan-discovery-*.txt
+lan-probe*.txt

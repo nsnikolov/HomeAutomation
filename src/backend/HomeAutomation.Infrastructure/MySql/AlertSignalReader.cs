@@ -143,10 +143,10 @@ internal static class AlertSignalReader
             FROM telemetry_series s LEFT JOIN latest_readings r ON r.series_id = s.id
             WHERE s.property_id = @property AND s.installation_id IN @installationIds AND s.source_key <> 'simulator'
             """, ct, new { property, installationIds }, tx));
-        // Several sources can report one endpoint metric; the newest observation wins.
+        // Several sources can report one endpoint metric; the live views' rule picks the same one (SourceSelection).
         var series = endpointSeries.Concat(installationSeries)
             .GroupBy(row => (row.DeviceId, row.InstallationId, row.EndpointKey, row.Metric))
-            .ToDictionary(group => group.Key, group => group.OrderByDescending(row => row.Observed ?? DateTime.MinValue).First());
+            .ToDictionary(group => group.Key, group => Pick(group, holds, now));
 
         var names = current.Length == 0 ? new Dictionary<long, string>() : await OwnerNamesAsync(db, tx, property, ct);
         var connectivity = current.Length == 0 ? new Dictionary<long, StateRow>() : (await db.QueryAsync<StateRow>(Query("""
@@ -292,7 +292,7 @@ internal static class AlertSignalReader
         foreach (var group in rows.Where(row => Enum.TryParse<Metric>(row.Metric, out var metric) && Enum.IsDefined(metric))
                      .GroupBy(row => (row.DeviceId, row.InstallationId, row.EndpointKey, row.Metric)))
         {
-            var row = group.OrderByDescending(item => item.Observed ?? DateTime.MinValue).First();
+            var row = Pick(group, holds, now);
             var metric = Enum.Parse<Metric>(row.Metric);
             var provider = row.DeviceId is { } device ? byId[device].Provider : row.Source;
             var signal = row.DeviceId is { } deviceId
@@ -385,6 +385,11 @@ internal static class AlertSignalReader
 
     private sealed record DeviceRow(long Id, long PropertyId, string Name, DateTime? RetiredAt, string Provider, long Simulated);
     private sealed record InstallationRow(long Id, long PropertyId, string Name);
+    /// <summary>The same stream the live views show for one metric (<see cref="SourceSelection"/>).</summary>
+    private static SeriesRow Pick(IEnumerable<SeriesRow> rows, TelemetryHoldPolicy holds, DateTimeOffset now) =>
+        SourceSelection.Pick(rows, row => row.Observed is { } at ? Utc(at) : null, row => row.Source,
+            row => Enum.TryParse<Metric>(row.Metric, out var metric) ? holds.Hold(row.Source, metric) : TelemetryHoldPolicy.Fallback, now)!;
+
     private sealed record SeriesRow(long? DeviceId, long? InstallationId, string? EndpointKey, string? EndpointName, long SeriesId, string Metric,
         string Source, DateTime? Observed, double? Number, bool? Flag, string? Text);
     private sealed record StateRow(long DeviceId, string Connectivity, DateTime Observed);

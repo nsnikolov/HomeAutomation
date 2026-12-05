@@ -82,21 +82,21 @@ public sealed record Sample
         return new Sample(metric, time, value, null, null, serverReceivedTimestamp);
     }
 
-    public static Sample Boolean(Metric metric, DateTimeOffset time, bool value)
+    public static Sample Boolean(Metric metric, DateTimeOffset time, bool value, bool serverReceivedTimestamp = false)
     {
         if (metric is not (Metric.GridAvailable or Metric.SwitchOn or Metric.HeatingWarning or Metric.HeatingEmergency))
             throw new ArgumentException("This metric is not boolean.", nameof(metric));
 
-        return new Sample(metric, time, null, value, null);
+        return new Sample(metric, time, null, value, null, serverReceivedTimestamp);
     }
 
-    public static Sample Status(Metric metric, DateTimeOffset time, string value)
+    public static Sample Status(Metric metric, DateTimeOffset time, string value, bool serverReceivedTimestamp = false)
     {
         if (metric is not (Metric.OperatingMode or Metric.WarningStatus or Metric.HeatingControlMode or Metric.WaterSetpointMode)
             || string.IsNullOrWhiteSpace(value) || value.Length > 32)
             throw new ArgumentException("Invalid status value.", nameof(value));
 
-        return new Sample(metric, time, null, null, value);
+        return new Sample(metric, time, null, null, value, serverReceivedTimestamp);
     }
 }
 

@@ -83,7 +83,7 @@ public sealed class TelemetryHistoryReader(Database database, Migrations migrati
     /// [valid_from, valid_to). Counter deltas, held values and coverage never cross an assignment boundary.
     /// </summary>
     public async Task<LogicalHistoryRead> ReadLogicalAsync(long propertyId, long logicalId, string channel, Metric metric,
-        HistoryQuery query, CancellationToken ct)
+        HistoryQuery query, CancellationToken ct, string? source = null)
     {
         await using var db = await database.OpenAsync(ct);
         if (!await migrations.VerifyLogicalDevicesAsync(ct)) return new(HistoryReadStatus.SchemaPending);
@@ -103,7 +103,7 @@ public sealed class TelemetryHistoryReader(Database database, Migrations migrati
         var timeZone = await TimeZoneAsync(db, propertyId, ct);
         var zone = TelemetryHoldPolicy.Zone(timeZone);
         var now = clock.GetUtcNow().UtcDateTime;
-        var resolved = assignments.Select(assignment => Resolve(all, assignment, metric)).ToList();
+        var resolved = assignments.Select(assignment => Resolve(all, assignment, metric, source)).ToList();
         var segments = resolved.Select(item => item.Segment).ToList();
 
         if (query.Resolution == HistoryResolution.Raw)
@@ -139,7 +139,7 @@ public sealed class TelemetryHistoryReader(Database database, Migrations migrati
     }
 
     private static (LogicalHistorySegment Segment, HistorySeriesInfo? Series, TimeWindow Interval, AssignmentRow Assignment) Resolve(
-        IReadOnlyList<HistorySeriesInfo> all, AssignmentRow assignment, Metric metric)
+        IReadOnlyList<HistorySeriesInfo> all, AssignmentRow assignment, Metric metric, string? source = null)
     {
         var interval = new TimeWindow(Kind(assignment.ValidFrom), assignment.ValidTo is { } end ? Kind(end) : LogicalDeviceRules.OpenEnd);
         var matches = all.Where(item => item.DeviceId == assignment.DeviceId && item.Metric == metric &&
@@ -147,9 +147,17 @@ public sealed class TelemetryHistoryReader(Database database, Migrations migrati
         var preferred = matches.Where(item => item.Preferred).ToList();
         var status = preferred.Count == 0 ? "unsupported" : preferred.Select(item => item.EndpointId).Distinct().Count() > 1 ? "ambiguous" : "available";
         var series = status == "available" ? preferred.Single() : null;
+        // An explicitly chosen alternative stream of the same endpoint (the local Daikin LAN stream, for example) replaces the
+        // preferred one only where this assignment has it; other assignments keep their preferred stream.
+        if (series is not null && source is not null && source != series.Source &&
+            matches.Where(item => item.Source == source && item.EndpointId == series.EndpointId).OrderBy(item => item.SeriesId).FirstOrDefault()
+                is { } chosen)
+            series = chosen;
         var segment = new LogicalHistorySegment(assignment.Id, assignment.DeviceId, assignment.DeviceName, assignment.EndpointId,
             Utc(interval.Start), assignment.ValidTo is null ? null : Utc(interval.End), status, series?.SeriesId, series?.Source,
-            series is null ? [] : Alternatives(all, series), series?.MaximumHoldSeconds);
+            series is null ? [] : Alternatives(all, series), series?.MaximumHoldSeconds,
+            series is null ? [] : matches.Where(item => item.EndpointId == series.EndpointId).Select(item => item.Source).Distinct()
+                .OrderBy(SourcePriority).ToArray());
         return (segment, series, interval, assignment);
     }
 
@@ -424,6 +432,8 @@ public sealed class TelemetryHistoryReader(Database database, Migrations migrati
     /// <summary>
     /// Source selection: when one endpoint or installation reports a metric through several streams, the dedicated
     /// timestamped report stream wins over the provider snapshot stream, then the oldest series. Streams are never merged.
+    /// The local Daikin LAN stream (<see cref="SourceSelection.DaikinLocal"/>) ranks after ONECTA: without the LAN or a VPN it has
+    /// long gaps, so ONECTA stays the preferred history and the local stream is an alternative chosen explicitly.
     /// </summary>
     internal IEnumerable<HistorySeriesInfo> Describe(IEnumerable<SeriesRow> rows)
     {
@@ -442,7 +452,12 @@ public sealed class TelemetryHistoryReader(Database database, Migrations migrati
         }
     }
 
-    internal static int SourcePriority(string source) => source == TuyaService.SensorReportSource ? 0 : 1;
+    internal static int SourcePriority(string source) => source switch
+    {
+        TuyaService.SensorReportSource => 0,
+        SourceSelection.DaikinLocal => 2,
+        _ => 1,
+    };
 
     private static DateTime Kind(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc);
     private static DateTime Max(DateTime left, DateTime right) => left > right ? left : right;

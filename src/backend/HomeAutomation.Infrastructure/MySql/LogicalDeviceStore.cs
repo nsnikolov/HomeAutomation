@@ -296,8 +296,9 @@ public sealed class LogicalDeviceStore(Database database, Migrations migrations,
             await DashboardReferencesAsync(db, property, owner.Id, ct));
     }
 
-    public Task<LogicalHistoryRead> HistoryAsync(long property, long id, string channel, Metric metric, HistoryQuery query, CancellationToken ct) =>
-        history.ReadLogicalAsync(property, id, channel, metric, query, ct);
+    public Task<LogicalHistoryRead> HistoryAsync(long property, long id, string channel, Metric metric, HistoryQuery query, CancellationToken ct,
+        string? source = null) =>
+        history.ReadLogicalAsync(property, id, channel, metric, query, ct, source);
 
     /// <summary>
     /// One logical device per physical device without one. A device whose measurement capability appears on several endpoints

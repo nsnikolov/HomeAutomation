@@ -162,6 +162,8 @@ export type DaikinOutcome = { id: string; operation: string; value: string; stat
 export type DaikinDevice = {
   id: string; name: string; model: string; roomId: number | null; connectivity: Device['connectivity']
   observedAt: string; sourceAt: string | null; quality: Quality; providerReceivedAt?: string | null
+  /** Where the shown values came from: the ONECTA cloud or the local LAN adapter (`daikin-local`), when it was read and why. */
+  readingSource?: 'cloud' | 'local'; readingAt?: string | null; readingNote?: string | null
   power: string | null; mode: string | null; indoor: number | null; outdoor: number | null; target: number | null
   humidity: number | null; fan: number | null; fanMode: string | null; fault: string | null
   controls: {
@@ -250,6 +252,8 @@ export type LogicalHistorySegment = {
   assignmentId: number; deviceId: number; deviceName: string; endpointId: number | null; from: string; to: string | null
   status: 'available' | 'unsupported' | 'ambiguous'; seriesId: number | null; source: string | null
   alternativeSeriesIds: number[]; maximumHoldSeconds?: number | null
+  /** Every stream of this metric on the segment's endpoint, preferred first (for example `daikin`, `daikin-local`). */
+  sources?: string[] | null
 }
 export type LogicalRawPoint = {
   observedAt: string; receivedAt: string; number: number | null; flag: boolean | null; code: string | null

@@ -228,6 +228,8 @@ builder.Services.AddSingleton(services =>
 builder.Services.AddSingleton<DaikinFlow>();
 DaikinService.Register(builder.Services);
 builder.Services.AddHostedService<DaikinWorker>();
+HomeAutomation.Infrastructure.DaikinLocal.DaikinLocalRegistration.AddDaikinLocal(builder.Services);
+builder.Services.AddHostedService<DaikinLocalWorker>();
 builder.Services.AddSingleton(services =>
 {
     if (providerConfiguration.Get<EwelinkOptions>("ewelink") is { } fromVault) return fromVault;

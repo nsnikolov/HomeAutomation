@@ -89,7 +89,8 @@ public sealed record LogicalChangeResult(LogicalChangeStatus Status, string? Mes
 /// <param name="MaximumHoldSeconds">How long one observation of the segment's series may represent the value; raw charts break lines at longer gaps.</param>
 public sealed record LogicalHistorySegment(
     long AssignmentId, long DeviceId, string DeviceName, long? EndpointId, DateTimeOffset From, DateTimeOffset? To, string Status,
-    long? SeriesId, string? Source, IReadOnlyList<long> AlternativeSeriesIds, double? MaximumHoldSeconds = null);
+    long? SeriesId, string? Source, IReadOnlyList<long> AlternativeSeriesIds, double? MaximumHoldSeconds = null,
+    IReadOnlyList<string>? Sources = null);
 
 public sealed record LogicalRawPoint(
     DateTimeOffset ObservedAt, DateTimeOffset ReceivedAt, double? Number, bool? Flag, string? Code, string TimestampSource,
@@ -122,5 +123,8 @@ public interface ILogicalDevices
         CancellationToken ct);
     Task<LogicalChangeResult> UnassignAsync(long property, string user, long id, UnassignPhysicalDevice command, CancellationToken ct);
     Task<LogicalChangeResult> RestoreAsync(long property, string user, long id, RestoreLogicalDevice command, CancellationToken ct);
-    Task<LogicalHistoryRead> HistoryAsync(long property, long id, string channel, Metric metric, HistoryQuery query, CancellationToken ct);
+    /// <param name="source">An alternative stream (for example <c>daikin-local</c>) instead of each assignment's preferred one, where
+    /// that assignment has it; null keeps the preferred stream.</param>
+    Task<LogicalHistoryRead> HistoryAsync(long property, long id, string channel, Metric metric, HistoryQuery query, CancellationToken ct,
+        string? source = null);
 }

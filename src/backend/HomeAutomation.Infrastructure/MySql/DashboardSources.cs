@@ -16,9 +16,9 @@ internal static class DashboardSources
 {
     /// <summary>Physical sources, plus logical sources when migration 018 is applied.</summary>
     public static async Task<DashboardSource[]> ReadAsync(MySqlTransaction tx, long property, TuyaOptions tuya, bool includeSimulator,
-        CancellationToken ct, bool logical = false, ILogger? logger = null)
+        CancellationToken ct, bool logical = false, ILogger? logger = null, TelemetryHoldPolicy? holds = null, DateTimeOffset? now = null)
     {
-        var physical = await ReadPhysicalAsync(tx, property, tuya, includeSimulator, ct, logger);
+        var physical = await ReadPhysicalAsync(tx, property, tuya, includeSimulator, ct, logger, holds, now);
         var sources = physical.Select(item => item.Source);
         if (logical) sources = sources.Concat((await LogicalAsync(tx, property, physical, ct)).Select(item => item.Source));
         return sources.ToArray();
@@ -78,9 +78,12 @@ internal static class DashboardSources
     /// storage row cannot break the dashboard. A device whose snapshot cannot be read or projected is logged and skipped: its
     /// tiles show that the source is unavailable while every other tile still loads.
     /// </remarks>
+    /// <param name="holds">Freshness per stream, for choosing between ONECTA and the local Daikin adapter.</param>
     internal static async Task<List<PhysicalSource>> ReadPhysicalAsync(MySqlTransaction tx, long property, TuyaOptions tuya, bool includeSimulator,
-        CancellationToken ct, ILogger? logger = null)
+        CancellationToken ct, ILogger? logger = null, TelemetryHoldPolicy? holds = null, DateTimeOffset? now = null)
     {
+        holds ??= TelemetryHoldPolicy.Defaults();
+        var at = now ?? DateTimeOffset.UtcNow;
         using var rows = await tx.Connection!.QueryMultipleAsync(Query("""
             SELECT s.id AS Id,s.source_key AS Provider,d.id AS DeviceId,COALESCE(d.display_name,d.name) AS DeviceName,e.name AS Channel,
                 s.metric AS Metric,l.observed_at_utc AS ObservedAt,l.numeric_value AS Number,
@@ -113,6 +116,16 @@ internal static class DashboardSources
             JOIN telemetry_series s ON s.endpoint_id=e.id AND s.property_id=e.property_id AND s.source_key='tuya-sensor-report'
             JOIN latest_readings l ON l.series_id=s.id
             WHERE d.property_id=@property AND d.project_scope=@scope AND s.metric IN ('Temperature','Humidity');
+            SELECT d.public_id AS DeviceId,s.metric AS Metric,l.observed_at_utc AS ObservedAt,l.numeric_value AS Number,
+                l.boolean_value AS Flag,l.status_value AS Code
+            FROM daikin_devices d
+            JOIN integration_connections c ON c.property_id=d.property_id AND c.provider_code='daikin'
+            JOIN provider_bindings b ON b.property_id=c.property_id AND b.connection_id=c.id AND b.external_id=d.external_id
+            JOIN devices core ON core.id=b.device_id AND core.property_id=b.property_id AND core.retired_at_utc IS NULL
+            JOIN device_endpoints e ON e.device_id=b.device_id AND e.property_id=b.property_id
+            JOIN telemetry_series s ON s.endpoint_id=e.id AND s.property_id=e.property_id AND s.source_key='daikin-local'
+            JOIN latest_readings l ON l.series_id=s.id
+            WHERE d.property_id=@property;
             SELECT c.provider_code AS Provider,b.external_id AS ExternalId,b.device_id AS DeviceId,e.id AS EndpointId,e.endpoint_key AS EndpointKey,
                 d.display_name AS DisplayName
             FROM provider_bindings b
@@ -128,11 +141,12 @@ internal static class DashboardSources
         var ewelink = await rows.ReadAsync<ProviderRow>();
         var tuyaDevices = await rows.ReadAsync<ProviderRow>();
         var reports = (await rows.ReadAsync<TuyaReport>()).ToLookup(report => (report.DeviceId, report.Point, report.Metric));
+        var local = (await rows.ReadAsync<LocalReading>()).ToLookup(reading => reading.DeviceId, StringComparer.Ordinal);
         var bindings = (await rows.ReadAsync<BindingRow>()).ToLookup(row => (row.Provider, row.ExternalId));
         return canonical.SelectMany(ProjectSeries)
             .Concat(daikin.SelectMany(row => Guard("daikin", row, () =>
                 JsonSerializer.Deserialize<DaikinDevice>(row.Snapshot!) is { Available: not false } device
-                    ? Annotate("daikin", row.ExternalId, ProjectDaikin(row.Id, device, property)) : [])))
+                    ? Annotate("daikin", row.ExternalId, ProjectDaikin(row.Id, device, property, local[row.Id], holds, at)) : [])))
             .Concat(ewelink.SelectMany(row => Guard("ewelink", row, () =>
                 Annotate("ewelink", row.ExternalId, ProjectEwelink(row.Id, JsonSerializer.Deserialize<EwelinkDevice>(row.Snapshot!)!, property)))))
             .Concat(tuyaDevices.SelectMany(row => Guard("tuya", row, () => Annotate("tuya", row.ExternalId,
@@ -180,15 +194,36 @@ internal static class DashboardSources
         }
     }
 
-    internal static IEnumerable<DashboardSource> ProjectDaikin(string id, DaikinDevice device, long property)
+    /// <summary>
+    /// A Daikin device's values. When the local LAN adapter also reports a metric, the shared rule (<see cref="SourceSelection"/>)
+    /// chooses between the ONECTA snapshot and the local reading, so the tile shows the same value as the Daikin page and the alerts.
+    /// The source key stays <c>daikin:{id}:{metric}</c>, so existing tiles follow whichever stream is current.
+    /// </summary>
+    internal static IEnumerable<DashboardSource> ProjectDaikin(string id, DaikinDevice device, long property,
+        IEnumerable<LocalReading>? local = null, TelemetryHoldPolicy? holds = null, DateTimeOffset? now = null)
     {
         var (_, batch) = DaikinService.TelemetryFor(device);
         var providerAt = device.InvalidSourceTime ? null : device.SourceAt;
         var at = providerAt ?? (!device.CachedResponse && !device.InvalidSourceTime ? device.ProviderReceivedAt : null);
-        return batch.Devices.Single().Endpoints.Single().Samples.Select(sample => Source("daikin", id, device.Name,
-            sample.Metric.ToString(), null, sample.Metric, property,
-            Reading(at, sample.Number, sample.Flag, sample.Code, providerAt is null ? "serverReceived" : "provider")));
+        var cloud = batch.Devices.Single().Endpoints.Single().Samples
+            .Select(sample => new Candidate("daikin", sample.Metric, Reading(at, sample.Number, sample.Flag, sample.Code,
+                providerAt is null ? "serverReceived" : "provider")));
+        var nearby = (local ?? []).Where(reading => Enum.TryParse<Metric>(reading.Metric, out var metric) && Enum.IsDefined(metric))
+            .Select(reading => new Candidate(SourceSelection.DaikinLocal, Enum.Parse<Metric>(reading.Metric),
+                Reading(Utc(reading.ObservedAt), reading.Number, reading.Flag, reading.Code, "serverReceived")));
+        var policy = holds ?? TelemetryHoldPolicy.Defaults();
+        var time = now ?? DateTimeOffset.UtcNow;
+        return cloud.Concat(nearby).GroupBy(candidate => candidate.Metric).OrderBy(group => group.Key).Select(group =>
+        {
+            var chosen = SourceSelection.Pick(group, candidate => candidate.Reading?.ObservedAt, candidate => candidate.Source,
+                candidate => policy.Hold(candidate.Source, candidate.Metric), time)!;
+            // A cloud metric without a value stays listed (as before); a local-only metric appears only with a value.
+            if (chosen.Reading is null) chosen = group.FirstOrDefault(candidate => candidate.Reading is not null) ?? chosen;
+            return Source("daikin", id, device.Name, group.Key.ToString(), null, group.Key, property, chosen.Reading);
+        });
     }
+
+    private sealed record Candidate(string Source, Metric Metric, DashboardReading? Reading);
 
     internal static IEnumerable<DashboardSource> ProjectEwelink(string id, EwelinkDevice device, long property)
     {
@@ -243,6 +278,7 @@ internal static class DashboardSources
     /// <summary>The dashboard's own provider device row (Daikin, eWeLink, Tuya); independent of the provider stores' records.</summary>
     private sealed record ProviderRow(string Id, string ExternalId, long? PropertyId, long? RoomId, string? Snapshot);
     private sealed record TuyaReport(string DeviceId, string Point, string Metric, DateTime ObservedAt, double? Number);
+    internal sealed record LocalReading(string DeviceId, string Metric, DateTime ObservedAt, double? Number, bool? Flag, string? Code);
     private sealed record BindingRow(string Provider, string ExternalId, long DeviceId, long EndpointId, string EndpointKey, string? DisplayName);
     private sealed record LogicalRow(long Id, string Name, DateTime? ArchivedAt);
     private sealed record LogicalAssignment(long LogicalDeviceId, string ChannelKey, long DeviceId, long? EndpointId, DateTime ValidFrom,

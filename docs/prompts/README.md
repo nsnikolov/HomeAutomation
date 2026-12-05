@@ -87,3 +87,4 @@ This index lists substantial Codex development prompts in sequence. Each linked 
 83. 2026-12-02 · [Автоматично управление на устройства – етап 1: двигател, защити, само симулация](0083-automation-device-actions-stage1.md)
 84. 2026-12-04 · [Автоматизации: връщане на състоянието при възстановяване и шаблон „Отпадане на мрежата“](0084-automation-episodes-restore-grid-outage.md)
 85. 2026-12-05 · [Излишък от солар → бойлер, енергиен отчет и Web Push на Android](0085-solar-surplus-energy-report-web-push.md)
+86. 2026-12-05 · [Локално четене на климатиците Daikin по LAN с резервен облак (ONECTA)](0086-daikin-local-lan-with-cloud-fallback.md)

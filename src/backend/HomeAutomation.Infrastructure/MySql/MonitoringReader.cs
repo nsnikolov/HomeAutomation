@@ -182,10 +182,13 @@ public sealed class MonitoringReader(Database database, TimeProvider timeProvide
         var devices = await results.ReadAsync<DeviceRow>();
         var endpoints = (await results.ReadAsync<EndpointRow>()).ToLookup(row => row.DeviceId);
         var capabilities = (await results.ReadAsync<CapabilityRow>()).ToLookup(row => row.EndpointId);
-        // Several streams can report one metric for an endpoint (for example Tuya snapshots and sensor reports); show the latest.
+        // Several streams can report one metric for an endpoint (Tuya snapshots and sensor reports, ONECTA and the local Daikin
+        // adapter); the shared rule shows the newest reading that is still fresh for its own stream (SourceSelection).
+        var picked = timeProvider.GetUtcNow();
         var readings = (await results.ReadAsync<ReadingRow>()).Where(row => Enum.TryParse<Metric>(row.Metric, out _))
             .GroupBy(row => (row.EndpointId, row.Metric))
-            .Select(group => group.OrderByDescending(row => row.ObservedAt ?? DateTime.MinValue).First())
+            .Select(group => SourceSelection.Pick(group, row => row.ObservedAt is { } at ? Utc(at) : null, row => row.Source,
+                row => holds.Hold(row.Source, Enum.Parse<Metric>(row.Metric)), picked)!)
             .ToLookup(row => row.EndpointId);
         var alerts = (await results.ReadAsync<AlertRow>()).Select(row =>
             new DeviceAlert(row.DeviceId, row.DeviceName, row.Code, Utc(row.OccurredAt))).ToArray();
