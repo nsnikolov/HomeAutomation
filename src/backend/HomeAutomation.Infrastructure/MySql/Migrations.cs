@@ -109,6 +109,20 @@ public sealed class Migrations(Database database, ILogger<Migrations>? logger = 
     private const string AutomationEpisodesMigration = ".028_automation_episodes.sql";
     private const string AutomationEffectMigration = ".029_automation_effect_check.sql";
     private const string EnergyReportMigration = ".030_energy_report.sql";
+    private const string WebPushMigration = ".031_web_push.sql";
+    private volatile bool webPushReady;
+
+    /// <summary>
+    /// Web Push needs migration 031 (subscriptions), the configuration vault (014–016) for its signing key, and 021 and 030 for notifications.
+    /// Until then its routes answer 503 and the push channel reports deliveries as unsupported; other readiness checks ignore it.
+    /// </summary>
+    public async Task<bool> VerifyWebPushAsync(CancellationToken ct)
+    {
+        if (webPushReady) return true;
+        webPushReady = await RecordedAsync([".014_configuration_vault.sql", ".015_configuration_identifiers.sql",
+            ".016_provider_runtime_configuration.sql", AlertsMigration, EnergyReportMigration, WebPushMigration], ct);
+        return webPushReady;
+    }
     private volatile bool automationsReady;
     private volatile bool energyReportReady;
     private volatile bool notificationLinksReady;
@@ -254,6 +268,7 @@ public sealed class Migrations(Database database, ILogger<Migrations>? logger = 
                 !name.EndsWith(AutomationEpisodesMigration, StringComparison.Ordinal) &&
                 !name.EndsWith(AutomationEffectMigration, StringComparison.Ordinal) &&
                 !name.EndsWith(EnergyReportMigration, StringComparison.Ordinal) &&
+                !name.EndsWith(WebPushMigration, StringComparison.Ordinal) &&
                 !ConfigurationMigrations.Contains(name, StringComparer.Ordinal) &&
                 (includeTuya || !name.EndsWith(".005_tuya_cloud.sql", StringComparison.Ordinal)) &&
                 (includeDashboard || !name.EndsWith(".011_monitoring_dashboard.sql", StringComparison.Ordinal)) &&

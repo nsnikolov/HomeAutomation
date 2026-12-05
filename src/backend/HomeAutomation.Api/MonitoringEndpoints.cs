@@ -75,6 +75,7 @@ internal static class MonitoringEndpoints
         property.MapEnergyReport();
         api.MapPropertyAdministration();
         api.MapNotifications();
+        api.MapWebPush();
     }
 
     private static async Task<IResult> HistoryAsync(long propertyId, long? endpointId, string metric, DateTimeOffset? from,

@@ -94,6 +94,7 @@ export type SeverityPreference = { inApp: boolean; browser: boolean; sound?: boo
 export type NotificationPreferences = {
   info: SeverityPreference; warning: SeverityPreference; critical: SeverityPreference
   events: { activated: boolean; escalated: boolean; deescalated: boolean; resolved: boolean; reminder: boolean }
+  push?: import('./push').PushPreferences | null
 }
 export type BrowserNotification = {
   notificationId: number; propertyId: number; incidentId: number | null; kind: NotificationKind; severity: Severity; title: string; body: string

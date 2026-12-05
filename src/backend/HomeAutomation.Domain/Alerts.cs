@@ -533,12 +533,13 @@ public sealed record EventPreferences(bool Activated = true, bool Escalated = tr
 
 /// <summary>A user's delivery preferences. In-app delivery of Critical notifications cannot be turned off.</summary>
 public sealed record NotificationPreferences(SeverityPreference Info, SeverityPreference Warning, SeverityPreference Critical,
-    EventPreferences Events)
+    EventPreferences Events, PushPreferences? Push = null)
 {
     public static readonly NotificationPreferences Default = new(new(true, false), new(true, true), new(true, true), new());
 
     public const string InApp = "inApp";
     public const string Browser = "browser";
+    public const string PushChannel = "push";
 
     public NotificationPreferences Normalize() => this with { Critical = Critical with { InApp = true } };
 
@@ -564,7 +565,56 @@ public sealed record NotificationPreferences(SeverityPreference Info, SeverityPr
         var preference = For(severity);
         var wanted = Wants(kind);
         var inApp = severity == AlertSeverity.Critical || (preference.InApp && wanted);
-        return (inApp, wanted && preference.Browser ? [Browser] : []);
+        var channels = new List<string>();
+        if (wanted && preference.Browser) channels.Add(Browser);
+        // Push gets every notification once the user enabled it; the push channel applies the type, severity and quiet-hour filters.
+        if (Push is { Enabled: true }) channels.Add(PushChannel);
+        return (inApp, channels);
+    }
+}
+
+/// <summary>
+/// What reaches a user's phones by Web Push. Grid outage episodes (start and end), automation problems and the energy summaries by default;
+/// alert incidents from Warning up; surplus episodes off. Quiet hours (off by default) hold everything below Critical.
+/// </summary>
+public sealed record PushPreferences(bool Enabled = false, bool GridEpisodes = true, bool AutomationProblems = true,
+    AlertSeverity IncidentMinSeverity = AlertSeverity.Warning, bool Reports = true, bool SurplusEpisodes = false, bool OtherEpisodes = false,
+    bool QuietHours = false, string QuietFrom = "22:00", string QuietTo = "07:00")
+{
+    /// <summary>
+    /// Whether a notification of this category goes out now. Incidents follow the user's event choices and the minimum severity; quiet hours
+    /// (an overnight window when From is after To) hold everything but Critical. Returns the reason when it does not.
+    /// </summary>
+    public (bool Send, string? Reason) Decide(string category, AlertSeverity severity, bool eventWanted, TimeSpan localTime)
+    {
+        if (!Enabled) return (false, "disabled");
+        var wanted = category switch
+        {
+            "gridEpisode" => GridEpisodes,
+            "automationProblem" => AutomationProblems,
+            "report" => Reports,
+            "surplusEpisode" => SurplusEpisodes,
+            "automationEpisode" => OtherEpisodes,
+            _ => eventWanted && severity >= IncidentMinSeverity,
+        };
+        if (!wanted) return (false, "filtered");
+        if (QuietHours && severity < AlertSeverity.Critical && InQuietHours(localTime)) return (false, "quietHours");
+        return (true, null);
+    }
+
+    public bool InQuietHours(TimeSpan time)
+    {
+        if (!TryTime(QuietFrom, out var from) || !TryTime(QuietTo, out var to) || from == to) return false;
+        return from < to ? time >= from && time < to : time >= from || time < to;
+    }
+
+    public bool Valid => TryTime(QuietFrom, out _) && TryTime(QuietTo, out _) && Enum.IsDefined(IncidentMinSeverity);
+
+    private static bool TryTime(string? text, out TimeSpan time)
+    {
+        time = default;
+        return text is { Length: 5 } && text[2] == ':' && int.TryParse(text[..2], out var hours) && int.TryParse(text[3..], out var minutes) &&
+            hours is >= 0 and < 24 && minutes is >= 0 and < 60 && (time = new TimeSpan(hours, minutes, 0)) >= TimeSpan.Zero;
     }
 }
 

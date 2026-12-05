@@ -172,7 +172,9 @@ public sealed partial class ProviderConfigurationStore(Database database, Migrat
         {
             var envelopes = ReadFields<CredentialEnvelope>(row.Credentials);
             var definition = Providers.SingleOrDefault(provider => provider.Provider == row.Provider);
-            if (definition is null || envelopes.Keys.Any(name => name != definition.SecretSlot))
+            // The Web Push signing key lives in the vault as an installation-wide profile without provider settings; it rotates like the others.
+            var slot = definition?.SecretSlot ?? (row.Provider == WebPush.WebPushKeys.Provider && row.Scope == 0 ? WebPush.WebPushKeys.Slot : null);
+            if (slot is null || envelopes.Keys.Any(name => name != slot))
                 throw new ConfigurationStorageException();
             var actions = new List<(string Name, string Action)>();
             foreach (var (name, envelope) in envelopes.ToArray())

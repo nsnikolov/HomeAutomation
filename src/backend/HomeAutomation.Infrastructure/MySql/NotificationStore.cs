@@ -174,7 +174,10 @@ public sealed class NotificationStore(Database database, TimeProvider clock, Mig
     {
         if (preferences?.Info is null || preferences.Warning is null || preferences.Critical is null || preferences.Events is null)
             return ManagementResult.Fail(ManagementStatus.Invalid, "Send preferences for every severity and event type.");
+        if (preferences.Push is { Valid: false }) return ManagementResult.Fail(ManagementStatus.Invalid, "Enter quiet hours as HH:mm.");
         await using var db = await database.OpenAsync(ct);
+        // A page that does not know about push sends no push part: the stored choice is kept.
+        if (preferences.Push is null) preferences = preferences with { Push = (await PreferencesAsync(db, null, [user], ct))[user].Push };
         await db.ExecuteAsync(Query("""
             INSERT INTO notification_preferences (user_id, settings, updated_at_utc) VALUES (@user, @settings, @now) AS incoming
             ON DUPLICATE KEY UPDATE settings = incoming.settings, updated_at_utc = incoming.updated_at_utc

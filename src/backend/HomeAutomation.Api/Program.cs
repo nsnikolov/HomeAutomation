@@ -325,6 +325,21 @@ builder.Services.AddScoped<INotificationCenter, NotificationStore>();
 builder.Services.AddSingleton<AlertEvaluator>();
 builder.Services.AddSingleton<IAlertLiveNotifier, AlertLiveNotifier>();
 builder.Services.AddSingleton<INotificationChannel, BrowserNotificationChannel>();
+builder.Services.AddOptions<HomeAutomation.Infrastructure.WebPush.WebPushOptions>().BindConfiguration("WebPush")
+    .Validate(options => options.TimeToLiveSeconds is >= 60 and <= 2419200 &&
+        (options.Subject.StartsWith("mailto:", StringComparison.Ordinal) || options.Subject.StartsWith("https://", StringComparison.Ordinal)),
+        "Invalid Web Push subject or time to live.").ValidateOnStart();
+builder.Services.AddSingleton(services => services.GetRequiredService<IOptions<HomeAutomation.Infrastructure.WebPush.WebPushOptions>>().Value);
+builder.Services.AddHttpClient("webpush", client => client.Timeout = TimeSpan.FromSeconds(15));
+builder.Services.AddSingleton<HomeAutomation.Infrastructure.WebPush.WebPushKeys>();
+builder.Services.AddSingleton<HomeAutomation.Infrastructure.WebPush.IWebPushSender>(services => new HomeAutomation.Infrastructure.WebPush.WebPushSender(
+    () => services.GetRequiredService<IHttpClientFactory>().CreateClient("webpush"), services.GetRequiredService<HomeAutomation.Infrastructure.WebPush.WebPushKeys>(),
+    services.GetRequiredService<HomeAutomation.Infrastructure.WebPush.WebPushOptions>(), services.GetRequiredService<TimeProvider>()));
+builder.Services.AddSingleton<HomeAutomation.Infrastructure.WebPush.WebPushDelivery>();
+builder.Services.AddSingleton<HomeAutomation.Infrastructure.WebPush.WebPushChannel>();
+builder.Services.AddSingleton<IWebPushSchema, WebPushSchema>();
+builder.Services.AddSingleton<INotificationChannel, GatedPushChannel>();
+builder.Services.AddScoped<IWebPush, HomeAutomation.Infrastructure.WebPush.WebPushStore>();
 builder.Services.AddSingleton<NotificationDispatcher>();
 builder.Services.AddSingleton<IAlertSchema, AlertSchema>();
 builder.Services.AddHostedService<AlertWorker>();

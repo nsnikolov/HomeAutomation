@@ -11,6 +11,7 @@ import type { Property } from '../../shared/types'
 import { Badge, Button, Card } from '../../shared/ui'
 import { humanize } from '../../shared/utils'
 import { formatDateTime } from '../../shared/dates'
+import { PushChoices, PushDevices } from './PushSettings'
 import { SeverityBadge, TruthBadge } from './AlertBits'
 import { notificationLink, summaryKey, useNotificationReads } from './NotificationCenter'
 
@@ -42,7 +43,7 @@ export function AlertsPage({ property, properties }: { property: Property; prope
     {tab === 'incidents' && <Incidents property={property} selected={incident}
       select={id => setParams(id ? { incident: String(id) } : {}, { replace: true })} />}
     {tab === 'history' && <History property={property} properties={properties} />}
-    {tab === 'settings' && <Settings />}
+    {tab === 'settings' && <Settings timeZone={property.timeZone} />}
   </section>
 }
 
@@ -213,7 +214,7 @@ function History({ property, properties }: { property: Property; properties: Pro
   </div>
 }
 
-function Settings() {
+function Settings({ timeZone }: { timeZone: string }) {
   const client = useQueryClient()
   const stored = useQuery({ queryKey: ['notifications', 'preferences'], queryFn: ({ signal }) => alertsApi.preferences(signal), retry: false })
   const [draft, setDraft] = useState<NotificationPreferences | null>(null)
@@ -228,7 +229,7 @@ function Settings() {
   const severities: Severity[] = ['info', 'warning', 'critical']
   const setSeverity = (severity: Severity, patch: Partial<NotificationPreferences['info']>) =>
     setDraft({ ...value, [severity]: { ...value[severity], ...patch } })
-  return <Card className="notification-settings">
+  return <><Card className="notification-settings">
     <h2>How you are notified</h2>
     <p className="muted">These settings apply to you in every property. Active Critical incidents always stay visible in the app.</p>
     <div className="table-scroll"><table>
@@ -249,6 +250,7 @@ function Settings() {
         .map(([key, label]) => <label key={key} className="check"><input type="checkbox" checked={value.events[key]}
           onChange={event => setDraft({ ...value, events: { ...value.events, [key]: event.target.checked } })} />{label}</label>)}
     </fieldset>
+    <PushChoices value={value.push} onChange={push => setDraft({ ...value, push })} />
     <p>Browser permission: <strong>{permission === 'granted' ? 'Allowed' : permission === 'denied' ? 'Blocked in this browser'
       : permission === 'unsupported' ? 'Not supported by this browser' : 'Not asked yet'}</strong>. System notifications appear only while this tab is in
       the background.</p>
@@ -260,6 +262,8 @@ function Settings() {
       {save.isError && <p className="form-error" role="alert">The settings could not be saved.</p>}
     </div>
   </Card>
+    <PushDevices timeZone={timeZone} />
+  </>
 }
 
 /** The browser-local calendar day of a filter instant, as the date field's value. */

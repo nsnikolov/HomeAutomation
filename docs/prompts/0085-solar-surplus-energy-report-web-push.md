@@ -77,3 +77,10 @@ Date: 2026-12-05
 - Ако всичко минава: commit веднага, без да питаш, в текущия branch, по един commit на част („Automations: effect check + solar surplus → boiler template“, „Energy report: daily/weekly with cost“, „Web Push notifications for Android“). Без push към git. Ако част не минава: без commit за нея и опиши защо.
 - Запиши резултата в prompt-results/ по правилото от CLAUDE.md.
 - Накрая: дали Growatt дава изходната приоритетност, как да пусна „Излишък“ в симулация и после реално, как да абонирам телефона за push, командата за миграциите (ако не са приложени), променените файлове и hash-овете на commit-ите.
+
+## Execution summary
+
+- Part 1 (`680ce4c`, migration 029): effect check per episode action (watched sums, rise/fall limits as a share of the device power, readings after the action, immediate end and back-off), episode options (time window by the sun or fixed hours, yield to other rules, minimum episode time), reopening while the start holds, hand-over of devices between episodes, template „Излишък от солар → бойлер“, per-rule statistics. Growatt output priority (SBU/SUB/UTI) is not mapped: the V4 field could not be verified, so the effect check is the guard.
+- Part 2 (`05f6b29`, migration 030): `property_energy_days` from stored telemetry (Growatt counters measured, grid import and battery charge integrated as estimates), cost at one tariff, daily 08:00 and weekly Monday 08:00 summaries as notifications with a link, page „Отчет“.
+- Part 3 (migration 031): Web Push without new dependencies (RFC 8291/8292 with .NET crypto), VAPID key in the configuration vault, subscriptions per user and device with automatic revocation on 404/410, push preferences by type, severity and quiet hours, service worker, settings UI.
+- Migrations 029–031 applied to the dev database with `run-migrations.ps1` (backup first). See [result](../../prompt-results/0085-solar-surplus-energy-report-web-push-result.md).
