@@ -24,3 +24,18 @@ export function FreshnessChip({ at, timeZone, now, source }: {
   const title = [source, `Последни данни ${formatDateTime(at, timeZone)}`].filter(Boolean).join(' · ')
   return <span className="daikin-chip freshness-chip" data-tone="warn" title={title}>{age}</span>
 }
+
+/**
+ * The shared offline marker: a red “Офлайн от 14:05” chip (time only for today, else date and time, in the property zone). The
+ * values beside it are shown muted (`data-stale`). Without a known time it reads just “Офлайн”.
+ */
+export function OfflineChip({ since, timeZone, now, detail }: {
+  since: string | null | undefined; timeZone: string; now?: number; detail?: string | null
+}) {
+  const known = !!since && Number.isFinite(Date.parse(since))
+  const title = ['Устройството е офлайн', known ? `последен контакт ${formatDateTime(since, timeZone)}` : null, detail]
+    .filter(Boolean).join(' · ')
+  return <span className="daikin-chip offline-chip" data-tone="alarm" title={title}>
+    {known ? `Офлайн от ${formatWhen(since, timeZone, now)}` : 'Офлайн'}
+  </span>
+}

@@ -14,7 +14,7 @@ import { DeviceCardOrder, useDevicePreferences } from './DeviceCardOrder'
 import { formatReading } from './Devices'
 import { CurrentGlyph, TileIcon, VoltageGlyph } from './TileIcon'
 import { formatRelative } from '../shared/dates'
-import { FreshnessChip, StatusDot, type StatusTone } from '../shared/Freshness'
+import { FreshnessChip, OfflineChip, StatusDot, type StatusTone } from '../shared/Freshness'
 import { PageHeader, SyncLine } from '../shared/PageHeader'
 import { useToast } from '../shared/Toast'
 import { useViewMode, ViewToggle } from '../shared/ViewToggle'
@@ -306,8 +306,8 @@ const EwelinkCard = memo(function EwelinkCard({ device, property, assignable, ma
     <ControlFeedback feedback={feedback} dismiss={setDismissed} />
     {(confirmation.isError || preference.isError) && <p className="daikin-feedback" data-kind="error" role="alert">
       {confirmation.isError ? 'Настройката за потвърждение не беше запазена.' : 'Управлението не беше променено. Опитай след текущата синхронизация.'}</p>}
-    {offline && <p className="ewelink-offline">Офлайн · последни данни {formatDateTime(newest, property.timeZone)}</p>}
-    <div className="ewelink-values" data-stale={stale || undefined}>
+    {offline && <OfflineChip since={newest} timeZone={property.timeZone} />}
+    <div className="ewelink-values" data-stale={stale || offline || undefined}>
       {power ? <ReadingValue big tile={<TileIcon model={{ icon: 'power', tone: 'power' }} />} label="Активна мощност" text={shown(power)} />
         : temperature ? <ReadingValue big tile={<TileIcon model={{ icon: 'thermometer', tone: 'temperature' }} />} label="Температура" text={shown(temperature)} />
           : !humidity && <span className="muted">Няма данни за мощност</span>}

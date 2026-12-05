@@ -30,16 +30,22 @@ public static class DeviceAvailability
     /// <param name="reported">The provider's own connectivity report, kept as diagnostic information.</param>
     /// <param name="reportedAt">The source time of that report.</param>
     /// <param name="latestReadingAt">The newest source time of any valid reading of the device.</param>
+    /// <param name="cachedWhenOffline">
+    /// The provider keeps returning its last cached values while the device is disconnected (ONECTA), so an Offline report at the
+    /// same time as a reading outweighs it. See <see cref="CachesValuesWhenOffline"/>.
+    /// </param>
     public static AvailabilityResult Evaluate(Connectivity? reported, DateTimeOffset? reportedAt, DateTimeOffset? latestReadingAt,
-        DateTimeOffset now, TimeSpan window)
+        DateTimeOffset now, TimeSpan window, bool cachedWhenOffline = false)
     {
         var reading = Usable(latestReadingAt, now);
         var status = reported is Connectivity.Online or Connectivity.Offline ? Usable(reportedAt, now) : null;
         bool Recent(DateTimeOffset? at) => at is { } value && now - value <= window;
 
         // A disconnection reported after the newest reading outweighs that reading. Growatt sends its `lost` flag in the same record
-        // as the readings (equal times), so fresh readings arriving with an Offline flag mean the device is communicating.
-        var offlineAfterReading = reported == Connectivity.Offline && status is { } offline && (reading is null || offline > reading);
+        // as the readings (equal times), so fresh readings arriving with an Offline flag mean the device is communicating. ONECTA
+        // instead returns the last cached values of a disconnected unit with the snapshot time, so there equal times mean Offline.
+        var offlineAfterReading = reported == Connectivity.Offline && status is { } offline &&
+            (reading is null || offline > reading || cachedWhenOffline && offline >= reading);
         if (Recent(reading) && !(offlineAfterReading && Recent(status)))
             return new(Availability.Online, AvailabilityBasis.RecentReading, reading);
         if (reported == Connectivity.Offline && Recent(status))
@@ -52,6 +58,13 @@ public static class DeviceAvailability
             ? new(Availability.Unknown, AvailabilityBasis.NoEvidence, null)
             : new(Availability.Stale, AvailabilityBasis.NoRecentEvidence, latest);
     }
+
+    /// <summary>
+    /// Providers whose snapshot carries the last cached values of a disconnected device: ONECTA (Daikin) reports
+    /// <c>isCloudConnectionUp=false</c> beside the values it last received. Readings of other streams of the same device (the local
+    /// Daikin adapter) are newer and still count.
+    /// </summary>
+    public static bool CachesValuesWhenOffline(string? provider) => provider == "daikin";
 
     /// <summary>The provider-neutral connectivity value older consumers expect: Stale and Unknown both read as Unknown.</summary>
     public static Connectivity ToConnectivity(Availability availability) => availability switch

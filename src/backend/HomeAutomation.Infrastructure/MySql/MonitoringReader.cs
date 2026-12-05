@@ -212,7 +212,7 @@ public sealed class MonitoringReader(Database database, TimeProvider timeProvide
                 .Select(row => Utc(row.ObservedAt)).Max();
             var window = holds.AvailabilityWindow(device.Provider);
             var availability = DeviceAvailability.Evaluate(device.Connectivity is null ? null : reported, Utc(device.StatusObserved),
-                latestReading, now, window);
+                latestReading, now, window, DeviceAvailability.CachesValuesWhenOffline(device.Provider));
             return new DeviceDetails(device.Id, device.RoomId, device.Name, Enum.Parse<DeviceKind>(device.Kind),
                 device.Manufacturer, device.Model, DeviceAvailability.ToConnectivity(availability.State), device.FaultCode,
                 Utc(device.LastContact), quality, deviceEndpoints, device.ProviderName, device.Provider, device.ProviderName != device.Name,

@@ -2,7 +2,7 @@ import type { CSSProperties, ReactNode } from 'react'
 import { Link } from 'react-router'
 import { Target } from 'lucide-react'
 import { formatDateTime, formatWhen } from '../../shared/dates'
-import { FreshnessChip, StatusDot, type StatusTone } from '../../shared/Freshness'
+import { FreshnessChip, OfflineChip, StatusDot, type StatusTone } from '../../shared/Freshness'
 import type { DashboardSource, DashboardValue } from '../../shared/types'
 import { metricLabels } from '../Devices'
 import { getTileIcon } from '../dashboardTileIcons'
@@ -51,8 +51,13 @@ export function DashboardTile({ value, sources, now, timeZone, propertyId, detai
       `${value.parts?.[index]?.label || part.source?.deviceName || `#${index + 1}`} ${part.number !== null && part.tier !== 'missing'
         ? formatNumber(part.number) : '—'}`).join(' · ')
   }
+  // An offline device (the server's shared availability rule) is muted with a red dot and “Офлайн от …”, whatever the age of its
+  // last reading: a provider can keep returning cached values of a disconnected unit (ONECTA). Old values get the yellow chip.
+  const offlineSource = variant === 'sum'
+    ? parts.find(part => part.source?.availability === 'Offline')?.source : main.source?.availability === 'Offline' ? main.source : undefined
+  const offline = !!offlineSource && tier !== 'missing'
   const stale = tier === 'old'
-  const dot: StatusTone = tier === 'missing' ? 'offline' : stale ? 'stale' : 'ok'
+  const dot: StatusTone = tier === 'missing' || offline ? 'offline' : stale ? 'stale' : 'ok'
   const label = value.label || (typeSource ? metricLabels[typeSource.metric] : 'Measurement')
   const origin = variant === 'sum'
     ? [...new Set(parts.map(part => part.source?.deviceName).filter(Boolean))].join(' + ')
@@ -60,13 +65,14 @@ export function DashboardTile({ value, sources, now, timeZone, propertyId, detai
   const unavailable = variant === 'sum' ? 'No sensor of this sum has a valid dated reading.'
     : !main.source ? 'The source is no longer available for this property.'
       : main.source.status ? unavailableLabels[main.source.status] : 'No valid dated reading is available.'
-  const summary = tier === 'missing' ? unavailable : [freshnessLabels[tier], summaryNote].filter(Boolean).join(' ')
+  const summary = tier === 'missing' ? unavailable
+    : [offline ? `Офлайн (${offlineSource!.deviceName})` : null, freshnessLabels[tier], summaryNote].filter(Boolean).join(' ')
   const provenance = variant !== 'sum' && main.reading && tier !== 'missing' ? provenanceLabels[main.reading.provenance] : undefined
   const tooltip = [origin, summary, observedAt && formatDateTime(observedAt, timeZone), provenance].filter(Boolean).join(' · ')
   const flag = variant === 'sum' ? null : main.flag
   const icon = getTileIcon({ metric: typeSource?.metric, unit: typeSource?.unit, number: tier === 'missing' ? null : shownNumber,
     flag: tier === 'missing' ? null : flag })
-  const fixed = tier !== 'missing' && !stale && value.colorMode === 'fixed' && /^#[0-9a-f]{6}$/i.test(value.customColor ?? '')
+  const fixed = tier !== 'missing' && !stale && !offline && value.colorMode === 'fixed' && /^#[0-9a-f]{6}$/i.test(value.customColor ?? '')
   const route = preview ? undefined : routeOf(main.source, propertyId)
   const simulated = main.source?.provider === 'simulator'
 
@@ -78,7 +84,8 @@ export function DashboardTile({ value, sources, now, timeZone, propertyId, detai
     </span>
     <span className="dash-tile-main">
       <strong className="dash-tile-value" title={tooltip} style={fixed ? { color: value.customColor! } as CSSProperties : undefined}>{text}</strong>
-      {stale && <FreshnessChip at={observedAt} timeZone={timeZone} now={now} source={origin} />}
+      {offline ? <OfflineChip since={offlineSource!.offlineSince} timeZone={timeZone} now={now} detail={origin} />
+        : stale && <FreshnessChip at={observedAt} timeZone={timeZone} now={now} source={origin} />}
     </span>
     {target && <span className="dash-tile-target" data-stale={target.tier === 'old' || undefined}>
       <Target size={14} aria-hidden />target {target.text}</span>}
@@ -89,7 +96,7 @@ export function DashboardTile({ value, sources, now, timeZone, propertyId, detai
   </>
   const attributes = {
     className: route ? 'dash-tile dash-tile-link' : 'dash-tile', 'data-variant': variant, 'data-size': size, 'data-tone': icon.tone,
-    'data-stale': stale || undefined, 'data-missing': tier === 'missing' || undefined,
+    'data-stale': stale || offline || undefined, 'data-offline': offline || undefined, 'data-missing': tier === 'missing' || undefined,
     'data-state': variant === 'status' ? flag === true ? 'on' : flag === false ? 'off' : undefined : undefined,
   }
   return route

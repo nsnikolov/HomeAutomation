@@ -102,7 +102,7 @@ it('marks a battery below 20% and counts it in the page summary', async () => {
   expect(within(card('Low')).getByTitle('Слаба батерия: 15%')).toHaveAttribute('data-tone', 'warn')
   expect(within(card('Empty')).getByTitle('Слаба батерия: 5%')).toHaveAttribute('data-tone', 'alarm')
   expect(within(card('Full')).getByTitle('Батерия: 80%')).not.toHaveAttribute('data-tone')
-  expect(within(card('Full')).getByText(/^Офлайн · последни данни/)).toBeInTheDocument()
+  expect(within(card('Full')).getByText(/^Офлайн от /)).toHaveAttribute('data-tone', 'alarm')
 })
 
 it('shows the sync line, a partial-data chip and a stored Компактно | Подробно view', async () => {

@@ -23,7 +23,9 @@ const sources = new Map([
   source('heaterOff', 'heatingEmergency', null, reading({ flag: false }), 'Altherma'),
   source('old', 'temperature', '°C', reading({ number: 8.5 }, 120), 'Greenhouse'),
   source('soc', 'batterySoc', '%', reading({ number: 64 }), 'Battery'),
-].map(item => [item.key, item]))
+  { ...source('kitchen', 'temperature', '°C', reading({ number: 27 }), 'Sturgel Kitchen'), provider: 'daikin',
+    availability: 'Offline', offlineSince: '2026-11-30T07:15:00Z' } satisfies DashboardSource,
+].map(item => [item.key, item] as const))
 
 function tile(value: Partial<DashboardValue> & { sourceKey: string }, detailed = false) {
   const { container } = render(<MemoryRouter><DashboardTile value={{ id: 'v', label: null, ...value }} sources={sources} now={now}
@@ -116,5 +118,31 @@ describe('DashboardTile sizes and freshness', () => {
     // Each size has a fixed height, so a long label never grows the tile.
     expect(/\.dash-tile \{[^}]*height: var\(--tile-h\)/.test(css)).toBe(true)
     expect(/\.dash-tile\[data-size="large"\] \{[^}]*height: calc\(var\(--tile-h\) \* 2 \+ var\(--tile-gap\)\)/.test(css)).toBe(true)
+  })
+})
+
+describe('DashboardTile offline device', () => {
+  it('a fresh-looking value of an offline device is muted with a red dot and “Офлайн от <time>”', () => {
+    const element = tile({ sourceKey: 'kitchen', label: 'Кухня клима t' })
+    expect(element.querySelector('.dash-tile-value')).toHaveTextContent('27 °C')
+    expect(element).toHaveAttribute('data-offline')
+    expect(element).toHaveAttribute('data-stale')
+    expect(screen.getByRole('img', { name: /^Офлайн/ })).toBeInTheDocument()
+    expect(element.querySelector('.offline-chip')).toHaveTextContent('Офлайн от 09:15')
+    expect(element.querySelector('.freshness-chip')).toBeNull()
+    expect(element.getAttribute('title')).toContain('Офлайн (Sturgel Kitchen)')
+  })
+
+  it('an online stale value keeps the yellow “преди …” chip and no offline marker', () => {
+    const element = tile({ sourceKey: 'old' })
+    expect(element).not.toHaveAttribute('data-offline')
+    expect(element.querySelector('.offline-chip')).toBeNull()
+    expect(element.querySelector('.freshness-chip')).toHaveTextContent('преди 2 ч')
+  })
+
+  it('a sum with an offline sensor is marked offline', () => {
+    const element = tile({ sourceKey: 'room', variant: 'sum', parts: [{ sourceKey: 'room', label: 'A' }, { sourceKey: 'kitchen', label: 'B' }] })
+    expect(element).toHaveAttribute('data-offline')
+    expect(element.querySelector('.offline-chip')).toHaveTextContent('Офлайн от 09:15')
   })
 })

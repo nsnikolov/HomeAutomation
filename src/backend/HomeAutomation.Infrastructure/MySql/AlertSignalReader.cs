@@ -94,9 +94,10 @@ internal static class AlertSignalReader
             (row.Number is { } number ? double.IsFinite(number) : row.Flag is not null || !string.IsNullOrWhiteSpace(row.Text)))
         .GroupBy(row => row.DeviceId!.Value).ToDictionary(group => group.Key, group => (DateTimeOffset?)Utc(group.Max(row => row.Observed!.Value)));
 
-    private static AvailabilityResult AvailabilityOf(StateRow? state, DateTimeOffset? latestReading, DateTimeOffset now, TimeSpan window) =>
+    private static AvailabilityResult AvailabilityOf(StateRow? state, DateTimeOffset? latestReading, DateTimeOffset now, TimeSpan window,
+        string? provider) =>
         DeviceAvailability.Evaluate(state is not null && Enum.TryParse<Connectivity>(state.Connectivity, out var reported) ? reported : null,
-            state is null ? null : Utc(state.Observed), latestReading, now, window);
+            state is null ? null : Utc(state.Observed), latestReading, now, window, DeviceAvailability.CachesValuesWhenOffline(provider));
 
     public static string EventLabel(string code) => code switch
     {
@@ -207,7 +208,8 @@ internal static class AlertSignalReader
                     // neither opens nor resolves incidents. The reading's time is the evidence's source time.
                     var id = signal.DeviceId!.Value;
                     connectivity.TryGetValue(id, out var state);
-                    var availability = AvailabilityOf(state, latestReadings.GetValueOrDefault(id), now, holds.AvailabilityWindow(devices[id].Provider));
+                    var availability = AvailabilityOf(state, latestReadings.GetValueOrDefault(id), now, holds.AvailabilityWindow(devices[id].Provider),
+                        devices[id].Provider);
                     return availability.State == Availability.Unknown
                         ? SignalReading.Missing(signal, label, "No connectivity or readings have been reported.")
                         : new SignalReading(signal, label, Text: availability.State.ToString(), ObservedAt: availability.EvidenceAt);
@@ -311,7 +313,7 @@ internal static class AlertSignalReader
             var name = NameOf(device);
             var availability = AvailabilityOf(device.Connectivity is null || device.Observed is null ? null
                 : new StateRow(device.Id, device.Connectivity, device.Observed.Value), latestReadings.GetValueOrDefault(device.Id), now,
-                holds.AvailabilityWindow(device.Provider));
+                holds.AvailabilityWindow(device.Provider), device.Provider);
             entries.Add(Entry(new SignalRef(SignalKind.Connectivity, DeviceId: device.Id), $"{name} · connectivity", device.Id, name,
                 null, device.Provider, SignalValueType.Status, null, Enum.GetNames<Availability>(), null, null,
                 availability.State == Availability.Unknown ? null : availability.State.ToString(), availability.EvidenceAt));

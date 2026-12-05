@@ -8,7 +8,8 @@ using static HomeAutomation.Infrastructure.MySql.Database;
 namespace HomeAutomation.Infrastructure.Daikin;
 
 internal sealed record DaikinAccount(string Owner, byte[]? Envelope, string Status, DateTime? LastSuccess, DateTime? RetryAfter);
-internal sealed record DaikinRow(string Id, string ExternalId, long? PropertyId, long? RoomId, string? Snapshot)
+/// <param name="LastContact">The core device's last Online contact (<c>device_state.last_contact_utc</c>), for “Офлайн от …”.</param>
+internal sealed record DaikinRow(string Id, string ExternalId, long? PropertyId, long? RoomId, string? Snapshot, DateTime? LastContact)
 {
     public DaikinDevice? Device => Snapshot is null ? null : JsonSerializer.Deserialize<DaikinDevice>(Snapshot);
 }
@@ -100,8 +101,13 @@ internal sealed class DaikinStore(Database database, TimeProvider clock, DaikinO
     {
         await using var db = await database.OpenAsync(ct);
         return (await db.QueryAsync<DaikinRow>(Query("""
-            SELECT public_id AS Id, external_id AS ExternalId, property_id AS PropertyId, room_id AS RoomId,
-                   snapshot AS Snapshot FROM daikin_devices WHERE owner_id=@owner ORDER BY public_id
+            SELECT d.public_id AS Id, d.external_id AS ExternalId, d.property_id AS PropertyId, d.room_id AS RoomId,
+                   d.snapshot AS Snapshot,
+                   (SELECT s.last_contact_utc FROM provider_bindings b
+                      JOIN integration_connections c ON c.id=b.connection_id AND c.provider_code='daikin'
+                      JOIN device_state s ON s.device_id=b.device_id
+                    WHERE b.external_id=d.external_id AND b.property_id=d.property_id ORDER BY b.id LIMIT 1) AS LastContact
+            FROM daikin_devices d WHERE d.owner_id=@owner ORDER BY d.public_id
             """, ct, new { owner }))).AsList();
     }
 

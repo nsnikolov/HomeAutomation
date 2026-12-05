@@ -320,7 +320,7 @@ h3 { font-size: .98rem; font-weight: 650; }
 .dash-tile[data-stale] .monitor-tile-icon { filter: grayscale(.85); }
 .dash-tile[data-variant="status"][data-state="on"] { background: var(--tile-bg); border-color: color-mix(in srgb, var(--tile-fg) 35%, transparent); }
 .dash-tile[data-variant="status"][data-state="off"] .dash-tile-value { color: #5f6b78; }
-.dash-tile .freshness-chip { font-size: .7rem; padding: 2px 7px; }
+.dash-tile .freshness-chip, .dash-tile .offline-chip { font-size: .7rem; padding: 2px 7px; }
 .dash-container { container-type: inline-size; min-width: 0; }
 /* Below two tile columns, wide and large tiles take the single column. */
 @container (max-width: 337px) {
@@ -706,7 +706,8 @@ h3 { font-size: .98rem; font-weight: 650; }
 /* eWeLink Cloud page: the Daikin card layout plus freshness, offline and relay-kind specifics. */
 .ewelink-sync { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
 .ewelink-values { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 36px; }
-.ewelink-values[data-stale] .daikin-big, .daikin-ambient[data-stale] { color: #5f6b78; }
+.ewelink-values[data-stale] .daikin-big, .daikin-values[data-stale] .daikin-big, .daikin-ambient[data-stale] { color: #5f6b78; }
+.offline-chip { justify-self: start; width: fit-content; }
 .ewelink-values[data-stale] .monitor-tile-icon { filter: grayscale(.85); }
 .ewelink-offline { color: var(--chip-alarm-fg); font-size: .82rem; font-weight: 650; }
 .ewelink-card[data-offline] .daikin-device-icon, .ewelink-card[data-offline] .monitor-tile-icon { filter: grayscale(1); }

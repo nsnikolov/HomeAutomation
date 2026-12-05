@@ -17,7 +17,7 @@ import { DeviceCardOrder, useDevicePreferences } from './DeviceCardOrder'
 import { TileIcon } from './TileIcon'
 import { Modal } from '../shared/Modal'
 import { energySummary } from './daikin/energy'
-import { StatusDot } from '../shared/Freshness'
+import { OfflineChip, StatusDot } from '../shared/Freshness'
 import { useViewMode, ViewToggle } from '../shared/ViewToggle'
 import { CardHead, ControlFeedback, Details, ReadOnlyChip, type Feedback } from './cards/CardParts'
 import { ChoiceMenu } from './daikin/ChoiceMenu'
@@ -298,11 +298,13 @@ function AirConditionerCard({ device, property, writes, detailed }: {
       </button>}
     </CardHead>
     {!supportedAc && <ReadOnlyChip />}
-    <ReadingSource device={device} timeZone={property.timeZone} />
+    {device.connectivity === 'offline' ? <OfflineChip since={device.offlineSince} timeZone={property.timeZone}
+      detail={`последна облачна снимка ${formatDateTime(device.observedAt, property.timeZone)}`} />
+      : <ReadingSource device={device} timeZone={property.timeZone} />}
     {supportedAc && automation.dialog}
     <ControlFeedback feedback={feedback('power')} dismiss={setDismissed} />
     {device.fault && <p className="daikin-chip" data-tone="alarm">Грешка {device.fault}</p>}
-    <div className="daikin-values">
+    <div className="daikin-values" data-stale={device.connectivity === 'offline' || undefined}>
       <div className="daikin-reading" title="Температура в стаята">
         <TileIcon model={{ icon: 'thermometer', tone: 'temperature' }} />
         <span className="sr-only">Вътре </span><strong className="daikin-big">{formatTemperature(device.indoor)}</strong>
@@ -347,7 +349,8 @@ function AirConditionerCard({ device, property, writes, detailed }: {
       {outcomes.length > 0 && <ul className="daikin-history" aria-label="Последни команди">
         {outcomes.map(outcome => <li key={outcome.id}>
           {operationLabels[outcome.operation] ?? humanize(outcome.operation)} {formatValue(outcome.operation, outcome.value, decimals)}
-          {' · '}{outcomeLabels[outcome.status] ?? humanize(outcome.status)}</li>)}
+          {' · '}{outcomeLabels[outcome.status] ?? humanize(outcome.status)}
+          {' · '}<time dateTime={outcome.updatedAt}>{formatDateTime(outcome.updatedAt, property.timeZone)}</time></li>)}
       </ul>}
     </Details>
   </Card>
@@ -403,8 +406,9 @@ function HeatPumpCard({ device, property, detailed }: { device: DaikinDevice; pr
     <CardHead icon={<HeatPumpGlyph size={20} />} name={device.name}
       dot={<StatusDot tone={statusTone(device)} model={device.model} at={device.observedAt} timeZone={property.timeZone} />} />
     <ReadOnlyChip />
+    {device.connectivity === 'offline' && <OfflineChip since={device.offlineSince} timeZone={property.timeZone} />}
     {device.fault && <p className="daikin-chip" data-tone="alarm">Грешка {device.fault}</p>}
-    <div className="daikin-values">
+    <div className="daikin-values" data-stale={device.connectivity === 'offline' || undefined}>
       <div className="daikin-reading">
         <TileIcon model={{ icon: 'thermometerWater', tone: 'water' }} />
         <span><strong className="daikin-big">{formatTemperature(water?.leaving)}</strong><small>Изходяща вода</small></span>

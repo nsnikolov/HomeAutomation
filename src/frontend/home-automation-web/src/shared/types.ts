@@ -163,7 +163,7 @@ export type DaikinDevice = {
   id: string; name: string; model: string; roomId: number | null; connectivity: Device['connectivity']
   observedAt: string; sourceAt: string | null; quality: Quality; providerReceivedAt?: string | null
   /** Where the shown values came from: the ONECTA cloud or the local LAN adapter (`daikin-local`), when it was read and why. */
-  readingSource?: 'cloud' | 'local'; readingAt?: string | null; readingNote?: string | null
+  readingSource?: 'cloud' | 'local'; readingAt?: string | null; readingNote?: string | null; offlineSince?: string | null
   power: string | null; mode: string | null; indoor: number | null; outdoor: number | null; target: number | null
   humidity: number | null; fan: number | null; fanMode: string | null; fault: string | null
   controls: {
@@ -222,6 +222,8 @@ export type DashboardSource = {
   deviceId: string; deviceName: string; channel: string | null; metric: Metric; unit: string | null
   route: string; reading: DashboardReading | null
   status?: 'unsupported' | 'unassigned' | 'ambiguous' | 'archived' | null; physicalProvider?: string | null
+  /** 'Offline' when the device is offline by the shared availability rule; its values are then shown muted. */
+  availability?: 'Offline' | null; offlineSince?: string | null
 }
 export type LogicalAssignment = {
   id: number; channelKey: string; deviceId: number; deviceName: string; provider: string; manufacturer: string; model: string

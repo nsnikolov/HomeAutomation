@@ -183,7 +183,7 @@ describe('card states', () => {
     const power = await screen.findByRole('button', { name: 'Включи Heatpump' })
     expect(power).toBeDisabled()
     expect(power).toHaveAttribute('title', 'Устройството е офлайн')
-    expect(screen.getByText(/^Офлайн · последни данни/)).toBeInTheDocument()
+    expect(screen.getByText(/^Офлайн от /)).toHaveAttribute('data-tone', 'alarm')
     expect(screen.getByRole('img', { name: /^Офлайн/ })).toHaveAttribute('data-tone', 'offline')
     expect(power.closest('.ewelink-card')).toHaveAttribute('data-offline', 'true')
   })

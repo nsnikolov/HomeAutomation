@@ -32,8 +32,11 @@ public sealed record DashboardUpdate(string Revision, DashboardGroup[] Groups);
 /// <see cref="Status"/> is null when the source resolves to one current measurement, otherwise unsupported, unassigned,
 /// ambiguous or archived. <see cref="PhysicalProvider"/> names the provider of a logical source's current device.
 /// </summary>
+/// <param name="Availability">The device's availability (<see cref="Domain.DeviceAvailability"/>) when it is <c>Offline</c>; null otherwise.</param>
+/// <param name="OfflineSince">The device's last contact before it went offline, when known.</param>
 public sealed record DashboardSource(string Key, string Provider, string DeviceId, string DeviceName, string? Channel,
-    Metric Metric, string? Unit, string Route, DashboardReading? Reading, string? Status = null, string? PhysicalProvider = null);
+    Metric Metric, string? Unit, string Route, DashboardReading? Reading, string? Status = null, string? PhysicalProvider = null,
+    string? Availability = null, DateTimeOffset? OfflineSince = null);
 
 /// <summary>A proposed rebinding of one saved dashboard value from a physical to a logical source.</summary>
 public sealed record LogicalBindingProposal(string ValueId, string WidgetTitle, string SourceKey, string LogicalKey, string LogicalName,

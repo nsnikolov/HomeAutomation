@@ -12,7 +12,8 @@ public sealed record DaikinDeviceView(string Id, string Name, string Model, long
     decimal? Indoor, decimal? Outdoor, decimal? Target, decimal? Humidity, decimal? Fan, string? FanMode,
     string? Fault, DaikinControls Controls, DaikinOutcome? Command, DaikinEquipment Equipment, DaikinWater? Water,
     DateTimeOffset? ProviderReceivedAt, IReadOnlyList<DaikinOutcome> OpenCommands,
-    string ReadingSource = DaikinReadingSources.Cloud, DateTimeOffset? ReadingAt = null, string? ReadingNote = null);
+    string ReadingSource = DaikinReadingSources.Cloud, DateTimeOffset? ReadingAt = null, string? ReadingNote = null,
+    DateTimeOffset? OfflineSince = null);
 
 /// <summary>Where the values on a Daikin card came from: the ONECTA cloud or the local LAN adapter.</summary>
 public static class DaikinReadingSources
@@ -111,13 +112,16 @@ public sealed class DaikinService
             var quality = Quality(device);
             var commands = row.PropertyId is null ? [] : await store.CommandsAsync(row.Id, ct, includeLatest: true);
             var view = new DaikinDeviceView(row.Id, device.Name, device.Model, row.RoomId,
-                quality == ReadingQuality.Fresh ? device.Connectivity : Connectivity.Unknown,
+                // ONECTA keeps the last values of a unit whose cloud connection is down: Offline stays visible and its values stale.
+                device.Connectivity == Connectivity.Offline ? Connectivity.Offline
+                    : quality == ReadingQuality.Fresh ? device.Connectivity : Connectivity.Unknown,
                 device.ObservedAt, device.SourceAt, quality, device.Power, device.Mode, device.Indoor, device.Outdoor,
                 device.Target, device.Humidity, device.Fan, device.FanMode, device.Fault,
                 device.Equipment == DaikinEquipment.AirConditioner ? device.Controls : DaikinMapping.ReadOnlyControls,
                 commands.FirstOrDefault(), device.Equipment, device.Water, device.ProviderReceivedAt,
                 commands.Where(command => DaikinCommandStatus.Open.Contains(command.Status)).ToArray(),
-                ReadingAt: device.ObservedAt);
+                ReadingAt: device.ObservedAt,
+                OfflineSince: device.Connectivity == Connectivity.Offline ? Utc(row.LastContact) : null);
             if (row.PropertyId is not null && device.Equipment == DaikinEquipment.AirConditioner)
                 view = DaikinLocalView.Merge(view, LocalStatusFor(row.ExternalId), clock.GetUtcNow(),
                     localOptions?.Freshness ?? new DaikinLocal.DaikinLocalOptions().Freshness);
@@ -559,7 +563,8 @@ public sealed class DaikinService
         }
     }
 
-    private ReadingQuality Quality(DaikinDevice device) => device.Available == false ? ReadingQuality.Stale :
+    private ReadingQuality Quality(DaikinDevice device) => device.Available == false || device.Connectivity == Connectivity.Offline
+        ? ReadingQuality.Stale :
         Telemetry.Quality(device.ObservedAt, clock.GetUtcNow(), TimeSpan.FromMinutes(options.FreshMinutes));
 
     private void CheckBackoff(DaikinAccount account)

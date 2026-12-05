@@ -10,7 +10,7 @@ import { AssignHere } from './AssignHere'
 import { DeviceCardOrder, orderDevices, useDevicePreferences } from './DeviceCardOrder'
 import { SensorHistory } from './SensorHistory'
 import { BatteryLevelGlyph, TileIcon } from './TileIcon'
-import { FreshnessChip, StatusDot } from '../shared/Freshness'
+import { FreshnessChip, OfflineChip, StatusDot } from '../shared/Freshness'
 import { PageHeader, SyncLine } from '../shared/PageHeader'
 import { useViewMode, ViewToggle } from '../shared/ViewToggle'
 import { CardHead, Details, ReadingValue } from './cards/CardParts'
@@ -173,9 +173,9 @@ function TuyaCard({ device, property, detailed, visibility }: {
       dot={<StatusDot tone={tuyaTone(device)} model={device.model} at={at} timeZone={property.timeZone} />}>
       {menu(device, visibility)}
     </CardHead>
-    {offline && <p className="ewelink-offline">Офлайн · последни данни {formatDateTime(at, property.timeZone)}</p>}
+    {offline && <OfflineChip since={at} timeZone={property.timeZone} />}
     {chip && <span className="daikin-chip" title={chip.title}>{chip.label}</span>}
-    {(climate.length > 0 || level !== null) && <div className="ewelink-values tuya-values" data-stale={staleClimate.length ? true : undefined}>
+    {(climate.length > 0 || level !== null) && <div className="ewelink-values tuya-values" data-stale={staleClimate.length || offline ? true : undefined}>
       {temperature && <ReadingValue big tile={<TileIcon model={{ icon: 'thermometer', tone: 'temperature' }} />}
         label="Температура" text={readingText(temperature)} />}
       {humidity && <ReadingValue big={!temperature} tile={<TileIcon model={{ icon: 'humidity', tone: 'humidity' }} />}

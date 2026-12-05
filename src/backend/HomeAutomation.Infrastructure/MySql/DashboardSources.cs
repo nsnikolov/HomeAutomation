@@ -62,7 +62,8 @@ internal static class DashboardSources
                 sources.Add((new($"logical:{device.Id.ToString(CultureInfo.InvariantCulture)}:{channel.Key.ChannelKey}:{metric}", "logical",
                     device.Id.ToString(CultureInfo.InvariantCulture), device.Name,
                     channel.Key.ChannelKey == LogicalDeviceRules.DefaultChannel ? deviceName : $"{channel.Key.ChannelKey} · {deviceName ?? "unassigned"}",
-                    metric, Telemetry.Unit(metric), current?.Route ?? $"{prefix}/devices", reading, status, current?.Provider), current?.Key));
+                    metric, Telemetry.Unit(metric), current?.Route ?? $"{prefix}/devices", reading, status, current?.Provider,
+                    current?.Availability, current?.OfflineSince), current?.Key));
             }
         }
         return sources;
@@ -134,6 +135,9 @@ internal static class DashboardSources
             JOIN device_endpoints e ON e.id=pe.endpoint_id AND e.device_id=b.device_id
             JOIN devices d ON d.id=b.device_id AND d.property_id=b.property_id AND d.retired_at_utc IS NULL
             WHERE b.property_id=@property;
+            SELECT s.device_id AS DeviceId,s.connectivity AS Connectivity,s.observed_at_utc AS Observed,s.last_contact_utc AS LastContact
+            FROM device_state s JOIN devices d ON d.id=s.device_id
+            WHERE d.property_id=@property AND d.retired_at_utc IS NULL;
             """, ct, new { property, scope = tuya.IsConfigured ? tuya.Scope : null, simulator = includeSimulator ? "simulator" : "growatt" }, tx));
 
         var canonical = await rows.ReadAsync<SeriesRow>();
@@ -143,7 +147,8 @@ internal static class DashboardSources
         var reports = (await rows.ReadAsync<TuyaReport>()).ToLookup(report => (report.DeviceId, report.Point, report.Metric));
         var local = (await rows.ReadAsync<LocalReading>()).ToLookup(reading => reading.DeviceId, StringComparer.Ordinal);
         var bindings = (await rows.ReadAsync<BindingRow>()).ToLookup(row => (row.Provider, row.ExternalId));
-        return canonical.SelectMany(ProjectSeries)
+        var states = (await rows.ReadAsync<DeviceStateRow>()).ToDictionary(row => row.DeviceId);
+        var list = canonical.SelectMany(ProjectSeries)
             .Concat(daikin.SelectMany(row => Guard("daikin", row, () =>
                 JsonSerializer.Deserialize<DaikinDevice>(row.Snapshot!) is { Available: not false } device
                     ? Annotate("daikin", row.ExternalId, ProjectDaikin(row.Id, device, property, local[row.Id], holds, at)) : [])))
@@ -155,6 +160,7 @@ internal static class DashboardSources
             .ThenBy(source => source.Source.DeviceName, StringComparer.OrdinalIgnoreCase)
             .ThenBy(source => source.Source.Metric)
             .ThenBy(source => source.Source.Key, StringComparer.Ordinal).ToList();
+        return WithAvailability(list, states, holds, at);
 
         // One device's unreadable or unexpected snapshot must never fail the whole dashboard.
         List<PhysicalSource> Guard(string provider, ProviderRow row, Func<IEnumerable<PhysicalSource>> project)
@@ -224,6 +230,31 @@ internal static class DashboardSources
     }
 
     private sealed record Candidate(string Source, Metric Metric, DashboardReading? Reading);
+
+    /// <summary>
+    /// Marks every source of an Offline device (the same <see cref="DeviceAvailability"/> rule as the property state and alerts) with
+    /// its availability and last contact, so a tile can show it muted with a red dot and “Офлайн от …” whatever its reading's age.
+    /// </summary>
+    internal static List<PhysicalSource> WithAvailability(List<PhysicalSource> sources, IReadOnlyDictionary<long, DeviceStateRow> states,
+        TelemetryHoldPolicy holds, DateTimeOffset now)
+    {
+        var offline = sources.Where(item => item.DeviceId is not null).GroupBy(item => item.DeviceId!.Value).Select(group =>
+        {
+            if (!states.TryGetValue(group.Key, out var state) || !Enum.TryParse<Connectivity>(state.Connectivity, out var reported))
+                return (Device: group.Key, Since: (DateTimeOffset?)null, Offline: false);
+            var provider = group.First().Source.Provider;
+            var latest = group.Select(item => item.Source.Reading?.ObservedAt).Max();
+            var result = DeviceAvailability.Evaluate(reported, Utc(state.Observed), latest, now, holds.AvailabilityWindow(provider),
+                DeviceAvailability.CachesValuesWhenOffline(provider));
+            return (Device: group.Key, Since: state.LastContact is { } contact ? Utc(contact) : (DateTimeOffset?)null,
+                Offline: result.State == Availability.Offline);
+        }).Where(item => item.Offline).ToDictionary(item => item.Device, item => item.Since);
+        return sources.Select(item => item.DeviceId is { } device && offline.TryGetValue(device, out var since)
+            ? item with { Source = item.Source with { Availability = nameof(Availability.Offline), OfflineSince = since } }
+            : item).ToList();
+    }
+
+    internal sealed record DeviceStateRow(long DeviceId, string Connectivity, DateTime Observed, DateTime? LastContact);
 
     internal static IEnumerable<DashboardSource> ProjectEwelink(string id, EwelinkDevice device, long property)
     {

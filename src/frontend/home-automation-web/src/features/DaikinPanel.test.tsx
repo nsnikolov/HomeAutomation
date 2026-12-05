@@ -451,3 +451,20 @@ describe('reading source', () => {
     expect(power()).toBeEnabled()
   })
 })
+
+describe('offline unit', () => {
+  it('mutes the values, shows a red dot and “Офлайн от <time>”, and dates the last confirmed command in Детайли', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-21T12:05:00Z'))
+    const { container } = render(wrap(<DaikinDeviceCard device={{ ...device, connectivity: 'offline', quality: 'stale',
+      offlineSince: '2026-11-21T09:30:00Z',
+      command: outcome({ id: 'old', operation: 'temperature', value: '17', status: 'confirmed', updatedAt: '2026-11-19T08:00:00Z' }) }}
+      property={property} writes detailed />))
+    expect(screen.getByRole('img', { name: /^Офлайн/ })).toBeInTheDocument()
+    expect(screen.getByText('Офлайн от 11:30')).toHaveAttribute('data-tone', 'alarm')
+    expect(screen.queryByText(/^Облак · преди/)).toBeNull()
+    expect(container.querySelector('.daikin-values')).toHaveAttribute('data-stale')
+    const history = screen.getByRole('list', { name: 'Последни команди' })
+    expect(history).toHaveTextContent('19.11.2026, 10:00')
+  })
+})

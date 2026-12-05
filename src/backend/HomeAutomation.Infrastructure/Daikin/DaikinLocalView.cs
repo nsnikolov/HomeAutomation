@@ -51,6 +51,7 @@ internal static class DaikinLocalView
             Quality = localFresh ? ReadingQuality.Fresh : cloud.Quality,
             // A unit that answers on the LAN is reachable even when its cloud connection is down.
             Connectivity = localFresh ? Connectivity.Online : cloud.Connectivity,
+            OfflineSince = localFresh ? null : cloud.OfflineSince,
             ReadingSource = DaikinReadingSources.Local, ReadingAt = reading!.ReceivedAt,
             ReadingNote = "Чете се директно от климатика в локалната мрежа.",
         };
