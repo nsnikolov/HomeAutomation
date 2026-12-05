@@ -4,13 +4,14 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { api, LogicalApiError } from '../shared/api'
 import type {
-  LogicalAssignment, LogicalCreation, LogicalDevice, PhysicalDevice, Property, ReleasePreview, ReplacementCandidate, Room,
+  Device, LogicalAssignment, LogicalCreation, LogicalDevice, PhysicalDevice, Property, ReleasePreview, ReplacementCandidate, Room,
 } from '../shared/types'
 import { Badge, Button, Card, Input } from '../shared/ui'
 import { humanize } from '../shared/utils'
 import { formatDateTime } from '../shared/dates'
 import { matchesSearch, searchTerms } from '../shared/search'
-import { metricLabels } from './Devices'
+import { DeviceIcon, DeviceStatus, metricLabels } from './Devices'
+import { ActionMenu, type ActionMenuItem } from '../shared/ActionMenu'
 
 const providers: Record<string, string> = {
   growatt: 'Growatt', daikin: 'Daikin ONECTA', ewelink: 'eWeLink', tuya: 'Smart Life / Tuya', simulator: 'Simulator',
@@ -50,7 +51,11 @@ export function hardwareMatches(device: PhysicalDevice, terms: string[], roomNam
 
 export const logicalDevicesKey = (property: number) => ['property', property, 'logical-devices']
 
-export function LogicalDevices({ property, search = '' }: { property: Property; search?: string }) {
+/**
+ * The logical devices of a property as compact rows. `hardware` is the property's provider devices (already loaded by the Devices
+ * page); it gives each row the status and freshness of its current hardware. Without it rows show no status.
+ */
+export function LogicalDevices({ property, search = '', hardware: providerDevices }: { property: Property; search?: string; hardware?: Device[] }) {
   const client = useQueryClient()
   const key = logicalDevicesKey(property.id)
   const terms = searchTerms(search)
@@ -147,7 +152,7 @@ export function LogicalDevices({ property, search = '' }: { property: Property; 
       {devices.length > 0 && shown.length === 0 && <p className="muted" role="status">{terms.length
         ? `No logical devices match “${search.trim()}”.` : 'No logical devices match these filters.'}</p>}
       {shown.map(device => <LogicalCard key={device.id} property={property} device={device} canManage={canManage} rooms={roomList}
-        roomName={roomName(device.roomId)} panel={panel} open={open} onDone={done}
+        roomName={roomName(device.roomId)} panel={panel} open={open} onDone={done} hardware={providerDevices}
         onRestore={() => restore.mutate(device.id)} restoring={restore.isPending && restore.variables === device.id} />)}
       {restore.isError && <p role="alert">{errorText(restore.error, 'The logical device could not be restored.')}</p>}
     </>}
@@ -155,63 +160,83 @@ export function LogicalDevices({ property, search = '' }: { property: Property; 
   </section>
 }
 
-function LogicalCard({ property, device, canManage, rooms, roomName, panel, open, onDone, onRestore, restoring }: {
+/** The icon key of a logical kind (PascalCase) for {@link DeviceIcon} (camelCase). */
+const iconKind = (kind: string) => kind.charAt(0).toLowerCase() + kind.slice(1)
+
+function LogicalCard({ property, device, canManage, rooms, roomName, panel, open, onDone, onRestore, restoring, hardware }: {
   property: Property; device: LogicalDevice; canManage: boolean; rooms: Room[]; roomName?: string; panel: Panel | null
-  open: (panel: Panel | null) => void; onDone: (message: string) => void; onRestore: () => void; restoring: boolean
+  open: (panel: Panel | null) => void; onDone: (message: string) => void; onRestore: () => void; restoring: boolean; hardware?: Device[]
 }) {
   const archived = device.archivedAt !== null
   const manage = canManage && !archived
   const channels = [...new Set([...device.current, ...device.previous].map(item => item.channelKey))]
   const emptyChannels = (channels.length ? channels : ['main']).filter(channel => !device.current.some(item => item.channelKey === channel))
   const mine = (type: Panel['type']) => panel?.type === type && 'id' in panel && panel.id === device.id
-  return <Card className="detail-card">
-    <div className="card-heading">
-      <div><h3>{device.name}</h3>
-        <p>{kindLabel(device.kind)}{roomName ? ` · ${roomName}` : ''}{archived ? ' · Archived' : ''}</p>
-        {device.creation && device.creation !== 'manual' && <Badge className="tone-neutral">{creationLabels[device.creation]}</Badge>}
-      </div>
-      {(device.metrics ?? []).some(metric => metric.aggregation !== 'status') &&
-        <Link className="text-link" to={`/properties/${property.id}/history?device=${device.id}`}>View history</Link>}
+  const suffix = (channel: string, show: boolean) => show ? ` (${channel})` : ''
+  const items: ActionMenuItem[] = manage ? [
+    ...device.current.flatMap(assignment => [
+      { label: `Replace device${suffix(assignment.channelKey, device.current.length > 1)}`,
+        onSelect: () => open({ type: 'change', id: device.id, channelKey: assignment.channelKey, assignment }) },
+      { label: `Unassign${suffix(assignment.channelKey, device.current.length > 1)}`,
+        onSelect: () => open({ type: 'unassign', id: device.id, assignment }) },
+    ]),
+    ...emptyChannels.map(channel => ({ label: `Assign device${suffix(channel, emptyChannels.length > 1 || channel !== 'main')}`,
+      onSelect: () => open({ type: 'change', id: device.id, channelKey: channel, assignment: null }) })),
+    { label: 'Edit details', onSelect: () => open({ type: 'edit', id: device.id }) },
+    { label: 'Archive', destructive: true, onSelect: () => open({ type: 'archive', id: device.id }) },
+  ] : canManage && archived ? [{ label: 'Restore', disabled: restoring, onSelect: onRestore }] : []
+  // The current hardware's provider device, for status and freshness; the first assignment when there are several channels.
+  const current = device.current.map(assignment => hardware?.find(item => item.id === assignment.deviceId)).find(Boolean)
+  const providers = [...new Set(device.current.map(assignment => providerName(assignment.provider)))].join(', ')
+  return <Card className="detail-card logical-row" data-archived={archived || undefined}>
+    <div className="device-row">
+      <span className="device-icon"><DeviceIcon kind={iconKind(device.kind)} /></span>
+      <span className="device-row-name">
+        <h3 title={device.name}>{device.name}</h3>
+        <span className="muted">{kindLabel(device.kind)} · {roomName ?? 'No room'}{archived ? ' · Archived' : ''}</span>
+      </span>
+      <span className="device-row-reading">
+        {device.current.length > 0 ? <><strong>{device.current.map(assignment => assignment.deviceName).join(', ')}</strong>
+          <span className="muted"> · {providers}</span></> : <span className="muted">No device</span>}
+        {device.creation && device.creation !== 'manual' && <> <Badge className="tone-neutral">{creationLabels[device.creation]}</Badge></>}
+      </span>
+      {current && !archived ? <DeviceStatus device={current} timeZone={property.timeZone} />
+        : <span className="device-row-status">{archived ? <Badge className="tone-neutral">Archived</Badge>
+          : device.current.length === 0 ? <Badge className="tone-neutral">No device</Badge> : null}</span>}
+      <span className="device-row-menu">
+        {(device.metrics ?? []).some(metric => metric.aggregation !== 'status') &&
+          <Link className="text-link" to={`/properties/${property.id}/history?device=${device.id}`}>View history</Link>}
+        {items.length > 0 && <ActionMenu label={`Actions for ${device.name}`} items={items} />}
+      </span>
     </div>
-    {device.description && <p className="muted">{device.description}</p>}
-    {(device.metrics ?? []).length > 0 && <p className="muted">Measurements: {[...new Set(device.metrics!.map(item =>
-      metricLabels[item.metric] ?? humanize(item.metric)))].join(', ')}</p>}
     {device.current.length === 0 && <p className="muted">{archived ? 'Archived logical devices keep their history but record no new readings.'
       : 'No physical device is currently assigned, so no current readings are shown.'}</p>}
     {device.current.map(assignment => <div key={assignment.id}>
-      <CurrentDevice assignment={assignment} timeZone={property.timeZone} />
-      {manage && !(mine('change') || mine('unassign')) && <div className="monitor-actions">
-        <Button variant="outline" type="button" onClick={() => open({ type: 'change', id: device.id, channelKey: assignment.channelKey, assignment })}>
-          Replace device{device.current.length > 1 ? ` (${assignment.channelKey})` : ''}
-        </Button>
-        <Button variant="ghost" type="button" onClick={() => open({ type: 'unassign', id: device.id, assignment })}>Unassign</Button>
-      </div>}
       {panel?.type === 'change' && panel.id === device.id && panel.assignment?.id === assignment.id &&
         <ChangeDevice property={property} device={device} channelKey={assignment.channelKey} assignment={assignment}
           initialDeviceId={panel.initialDeviceId} onCancel={() => open(null)} onDone={onDone} />}
       {panel?.type === 'unassign' && panel.id === device.id && panel.assignment.id === assignment.id &&
         <UnassignDevice property={property} device={device} assignment={assignment} onCancel={() => open(null)} onDone={onDone} />}
     </div>)}
-    {manage && emptyChannels.map(channel => panel?.type === 'change' && panel.id === device.id && panel.assignment === null && panel.channelKey === channel
-      ? <ChangeDevice key={channel} property={property} device={device} channelKey={channel} assignment={null}
-        initialDeviceId={panel.initialDeviceId} onCancel={() => open(null)} onDone={onDone} />
-      : <Button key={channel} variant="outline" type="button"
-        onClick={() => open({ type: 'change', id: device.id, channelKey: channel, assignment: null })}>
-        Assign device{emptyChannels.length > 1 || channel !== 'main' ? ` (${channel})` : ''}</Button>)}
-    {device.previous.length > 0 && <details>
-      <summary>Previous devices ({device.previous.length})</summary>
-      <ul>{device.previous.map(assignment => <li key={assignment.id}>
-        {assignment.deviceName} · {providerName(assignment.provider)} · {period(assignment, property.timeZone)}
-        {assignment.reason && <> · {assignment.reason}</>}
-      </li>)}</ul>
-    </details>}
-    {manage && !mine('edit') && !mine('archive') && <div className="monitor-actions">
-      <Button variant="ghost" type="button" onClick={() => open({ type: 'edit', id: device.id })}>Edit details</Button>
-      <Button variant="ghost" type="button" onClick={() => open({ type: 'archive', id: device.id })}>Archive</Button>
-    </div>}
+    {manage && emptyChannels.map(channel => panel?.type === 'change' && panel.id === device.id && panel.assignment === null &&
+      panel.channelKey === channel && <ChangeDevice key={channel} property={property} device={device} channelKey={channel} assignment={null}
+        initialDeviceId={panel.initialDeviceId} onCancel={() => open(null)} onDone={onDone} />)}
     {mine('edit') && <LogicalDeviceForm property={property} rooms={rooms} device={device} onCancel={() => open(null)} onDone={onDone} />}
     {mine('archive') && <ArchiveDevice property={property} device={device} onCancel={() => open(null)} onDone={onDone} />}
-    {canManage && archived && <Button variant="outline" type="button" disabled={restoring} onClick={onRestore}>Restore</Button>}
+    {(device.description || (device.metrics ?? []).length > 0 || device.current.length > 0 || device.previous.length > 0) &&
+      <details className="logical-row-details">
+        <summary>Details{device.previous.length > 0 ? ` · Previous devices (${device.previous.length})` : ''}</summary>
+        {device.description && <p className="muted">{device.description}</p>}
+        {(device.metrics ?? []).length > 0 && <p className="muted">Measurements: {[...new Set(device.metrics!.map(item =>
+          metricLabels[item.metric] ?? humanize(item.metric)))].join(', ')}</p>}
+        {device.current.map(assignment => <CurrentDevice key={assignment.id} assignment={assignment} timeZone={property.timeZone} />)}
+        {device.previous.length > 0 && <>
+          <p>Previous devices ({device.previous.length})</p>
+          <ul>{device.previous.map(assignment => <li key={assignment.id}>
+            {assignment.deviceName} · {providerName(assignment.provider)} · {period(assignment, property.timeZone)}
+            {assignment.reason && <> · {assignment.reason}</>}
+          </li>)}</ul></>}
+      </details>}
   </Card>
 }
 
@@ -222,9 +247,8 @@ function period(assignment: LogicalAssignment, timeZone: string) {
 
 function CurrentDevice({ assignment, timeZone }: { assignment: LogicalAssignment; timeZone: string }) {
   return <div>
-    <p><strong>{assignment.deviceName}</strong> · {providerName(assignment.provider)} · {assignment.model}
-      {assignment.endpointName && <> · {assignment.endpointName}</>}</p>
-    <p className="muted">Current device {period(assignment, timeZone)}</p>
+    <p className="muted">Current device: {assignment.model}{assignment.endpointName && <> · {assignment.endpointName}</>}
+      {' '}{period(assignment, timeZone)}</p>
     <ul className="capabilities" aria-label={`${assignment.deviceName} capabilities`}>
       {assignment.capabilities.map(capability => <li key={capability}><Badge className="tone-neutral">{capabilityName(capability)}</Badge></li>)}
     </ul>

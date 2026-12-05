@@ -832,3 +832,29 @@ h3 { font-size: .98rem; font-weight: 650; }
 .automation-watches .inline-field { display: inline-flex; align-items: center; gap: 4px; }
 .automation-watches .inline-field input { width: 70px; }
 .automation-stats { margin: 4px 0 0; font-size: 12px; }
+
+/* Devices page: compact rows (provider devices and logical devices share one row layout). */
+.device-list { background: #fff; border: 1px solid #e1e7ec; border-radius: 12px; padding: 0 12px; }
+.device-list > li:first-child { border-top: 0; }
+.device-row { display: grid; flex: 1; min-width: 0; align-items: center; gap: 4px 12px;
+  grid-template-columns: auto minmax(0, 1.3fr) minmax(0, 1.2fr) auto auto; grid-template-areas: "icon name reading status menu"; }
+.device-row > .device-icon { grid-area: icon; }
+.device-row-name { grid-area: name; display: flex; flex-direction: column; min-width: 0; }
+.device-row-name > a, .device-row-name > h3 { display: flex; align-items: center; gap: 5px; min-width: 0; margin: 0; font-size: .9rem;
+  font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.device-row-name > .muted, .device-row-reading { font-size: .76rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.device-row-reading { grid-area: reading; min-width: 0; font-size: .82rem; }
+.device-row-reading[data-stale] { color: #5f6b78; }
+.device-row-status { grid-area: status; display: inline-flex; align-items: center; gap: 6px; justify-self: end; white-space: nowrap; font-size: .76rem; }
+.device-row-menu { grid-area: menu; display: inline-flex; align-items: center; gap: 8px; justify-self: end; min-width: 32px; font-size: .8rem; }
+.device-row[data-offline] > .device-icon { filter: grayscale(1); opacity: .7; }
+.logical-row { padding: 10px 12px; margin-bottom: 8px; }
+.logical-row[data-archived] .device-row-name > h3 { color: var(--muted); }
+.logical-row > p.muted { margin: 6px 0 0 45px; font-size: .78rem; }
+.logical-row-details { margin: 6px 0 0 45px; font-size: .8rem; }
+.logical-row-details > summary { cursor: pointer; color: var(--muted); }
+@media (max-width: 640px) {
+  .device-row { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "icon name menu" "icon reading reading" "icon status status"; }
+  .device-row-status { justify-self: start; }
+  .logical-row > p.muted, .logical-row-details { margin-left: 0; }
+}

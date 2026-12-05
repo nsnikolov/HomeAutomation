@@ -8,7 +8,8 @@ import { matchesSearch, searchTerms } from '../shared/search'
 import type { Availability, Device, Metric, Property, PropertyOverview, Reading } from '../shared/types'
 import { Badge, Card, Input } from '../shared/ui'
 import { displayNumber, humanize } from '../shared/utils'
-import { formatDateTime } from '../shared/dates'
+import { formatDateTime, formatRelative } from '../shared/dates'
+import { FreshnessChip, OfflineChip } from '../shared/Freshness'
 import { DeviceCardOrder, useDevicePreferences } from './DeviceCardOrder'
 import { logicalDeviceMatches, logicalDevicesKey, LogicalDevices } from './LogicalDevices'
 import { DeviceActions, DeviceAudit, OtherPropertyDevices, useManagedProperties } from './DeviceManagement'
@@ -130,35 +131,52 @@ export function Devices({ property, devices }: { property: Property; devices?: D
     {nothing && <Card className="placeholder" role="status">{terms.length ? `No matching devices for “${query.trim()}”.`
       : devices.length === 0 ? 'No devices in this property yet.' : 'No devices match your filters.'}</Card>}
     {preferences.error && <p className="muted" role="alert">{preferences.error}</p>}
-    <LogicalDevices property={property} search={query} />
+    <LogicalDevices property={property} search={query} hardware={devices} />
     <OtherPropertyDevices property={property} canManage={canManage} search={query} />
     {groups.map(room => {
       const items = (devices ?? []).filter(device => device.roomId === room.id)
       if (!items.some(matches)) return null
       return <section className="room" key={room.id ?? 'unassigned'}>
         <h2>{room.name}</h2>
-        <DeviceCardOrder items={items} group={room.id === null ? 'unassigned' : `room-${room.id}`}
+        <DeviceCardOrder items={items} group={room.id === null ? 'unassigned' : `room-${room.id}`} rows className="device-list"
           preferences={preferences} visible={matches}>{device =>
-          <DeviceCard device={device} property={property} destinations={canManage ? destinations : undefined} />}</DeviceCardOrder>
+          <DeviceRow device={device} property={property} destinations={canManage ? destinations : undefined} />}</DeviceCardOrder>
       </section>
     })}
   </>
 }
 
-function DeviceCard({ device, property, destinations }: { device: Device; property: Property; destinations?: PropertyOverview[] }) {
-  const readings = device.endpoints.flatMap(endpoint => endpoint.measurements).slice(0, 3)
-  return <Card className="device-card">
-    <div className="device-card-top">
-      <span className="device-icon"><DeviceIcon kind={device.kind} /></span>
-      <span className="device-card-actions"><DeviceBadge device={device} />
-        {destinations && <DeviceActions device={device} property={property} destinations={destinations} />}</span>
-    </div>
-    <h3><Link to={`/properties/${property.id}/devices/${device.id}`}>{device.name}<ArrowUpRight size={15} /></Link></h3>
-    <p className="muted">{device.model}</p>
-    <dl className="device-readings">{readings.map((reading, index) => <div key={`${reading.metric}:${index}`}>
-      <dt>{metricLabels[reading.metric]}</dt><dd>{formatReading(reading)}</dd>
-    </div>)}</dl>
-  </Card>
+/**
+ * The availability as one compact marker: a red “Офлайн от …” chip for an offline device (the shared offline rule), else the
+ * badge with a “преди …” chip when the readings are stale, or the age of the last contact when it is current.
+ */
+export function DeviceStatus({ device, timeZone, now }: { device: Device; timeZone: string; now?: number }) {
+  const availability = deviceAvailability(device)
+  if (!device.faultCode && availability === 'offline')
+    return <span className="device-row-status"><OfflineChip since={device.lastContactAt} timeZone={timeZone} now={now}
+      detail={availabilityNote(device)} /></span>
+  const age = formatRelative(device.lastContactAt, now)
+  return <span className="device-row-status"><DeviceBadge device={device} />
+    {availability === 'stale' ? <FreshnessChip at={device.lastContactAt} timeZone={timeZone} now={now} />
+      : age && <span className="muted" title={`Последен контакт ${formatDateTime(device.lastContactAt, timeZone)}`}>{age}</span>}</span>
+}
+
+/** One compact row: icon, name, provider and model, the first reading, status and freshness, and the ⋯ menu. */
+function DeviceRow({ device, property, destinations }: { device: Device; property: Property; destinations?: PropertyOverview[] }) {
+  const reading = device.endpoints.flatMap(endpoint => endpoint.measurements).find(item => item.quality !== 'missing')
+  const offline = deviceAvailability(device) === 'offline'
+  const source = [device.provider ? providerLabels[device.provider] ?? device.provider : null, device.model].filter(Boolean).join(' · ')
+  return <div className="device-row" data-offline={offline || undefined}>
+    <span className="device-icon"><DeviceIcon kind={device.kind} /></span>
+    <span className="device-row-name">
+      <Link to={`/properties/${property.id}/devices/${device.id}`} title={device.name}>{device.name}<ArrowUpRight size={14} aria-hidden /></Link>
+      <span className="muted">{source}</span>
+    </span>
+    <span className="device-row-reading" data-stale={offline || reading?.quality === 'stale' || undefined}>
+      {reading ? <><span className="muted">{metricLabels[reading.metric]}</span> {formatReading(reading)}</> : null}</span>
+    <DeviceStatus device={device} timeZone={property.timeZone} />
+    <span className="device-row-menu">{destinations && <DeviceActions device={device} property={property} destinations={destinations} />}</span>
+  </div>
 }
 
 export function DevicePage({ property }: { property: Property }) {

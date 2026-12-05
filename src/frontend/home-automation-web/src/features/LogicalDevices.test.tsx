@@ -42,6 +42,12 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+/** Opens the ⋯ menu of a logical device row and chooses an action. */
+async function choose(device: string, action: string, scope: Pick<typeof screen, 'findByRole'> = screen) {
+  fireEvent.click(await scope.findByRole('button', { name: `Actions for ${device}` }))
+  fireEvent.click(await screen.findByRole('menuitem', { name: action }))
+}
+
 function view() {
   return render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
     <MemoryRouter><LogicalDevices property={property} /></MemoryRouter>
@@ -61,7 +67,7 @@ describe('logical devices', () => {
     expect(within(capabilities).getByText('Voltage')).toBeInTheDocument()
     expect(screen.getByText('Previous devices (1)')).toBeInTheDocument()
     expect(screen.getByText(/Old meter · Smart Life \/ Tuya/)).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Replace device/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Actions for/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Dashboard bindings' })).not.toBeInTheDocument()
   })
 
@@ -90,7 +96,7 @@ describe('logical devices', () => {
     const replace = vi.spyOn(api, 'replaceDevice').mockResolvedValue({ id: 4 })
     view()
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Replace device' }))
+    await choose('Heat pump power meter', 'Replace device')
     const form = await screen.findByRole('form', { name: 'Replace the device of Heat pump power meter' })
     const select = await within(form).findByRole('combobox', { name: 'Replacement device' })
     // Hardware used by another logical device can be chosen; the form then explains what ends there (Milestone 7E).
@@ -128,7 +134,7 @@ describe('logical devices', () => {
       new LogicalApiError(409, 'conflict', 'The active device changed since this page was loaded. Reload and try again.'))
     view()
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Replace device' }))
+    await choose('Heat pump power meter', 'Replace device')
     const form = await screen.findByRole('form', { name: 'Replace the device of Heat pump power meter' })
     fireEvent.change(await within(form).findByRole('combobox', { name: 'Replacement device' }), { target: { value: '9' } })
     fireEvent.click(within(form).getByLabelText(/I confirm/))
@@ -201,7 +207,7 @@ describe('logical device management', () => {
     const archived = await screen.findByRole('heading', { name: 'Old boiler meter' })
     expect(screen.getByText(/keep their history but record no new readings/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Archive' })).not.toBeInTheDocument()
-    fireEvent.click(within(archived.closest('.detail-card') as HTMLElement).getByRole('button', { name: 'Restore' }))
+    await choose('Old boiler meter', 'Restore', within(archived.closest('.detail-card') as HTMLElement))
     await waitFor(() => expect(restore).toHaveBeenCalledWith(3, 6, null))
     expect(await screen.findByText(/active again. Assign a device to record new readings/)).toBeInTheDocument()
   })
@@ -226,7 +232,7 @@ describe('logical device management', () => {
     expect(await screen.findByText(/created without hardware/)).toBeInTheDocument()
 
     const card = screen.getByRole('heading', { name: 'Loft thermometer' }).closest('.detail-card') as HTMLElement
-    fireEvent.click(within(card).getByRole('button', { name: 'Edit details' }))
+    await choose('Loft thermometer', 'Edit details', within(card))
     const edit = within(card).getByRole('form', { name: 'Edit Loft thermometer' })
     expect(within(edit).getByLabelText('Description (optional)')).toHaveValue('Spare probe')
     fireEvent.change(within(edit).getByLabelText('Name'), { target: { value: 'Attic temperature' } })
@@ -288,7 +294,7 @@ describe('logical device management', () => {
     view()
 
     const empty = (await screen.findByRole('heading', { name: 'Loft thermometer' })).closest('.detail-card') as HTMLElement
-    fireEvent.click(within(empty).getByRole('button', { name: 'Assign device' }))
+    await choose('Loft thermometer', 'Assign device', within(empty))
     const form = within(empty).getByRole('form', { name: 'Assign a device to Loft thermometer' })
     fireEvent.change(await within(form).findByRole('combobox', { name: 'Physical device' }), { target: { value: '30' } })
     fireEvent.change(within(form).getByLabelText('Start time'), { target: { value: '25.11.2026 09:00' } })
@@ -299,7 +305,7 @@ describe('logical device management', () => {
     }))
 
     const meter = screen.getByRole('heading', { name: 'Heat pump power meter' }).closest('.detail-card') as HTMLElement
-    fireEvent.click(within(meter).getByRole('button', { name: 'Unassign' }))
+    await choose('Heat pump power meter', 'Unassign', within(meter))
     const end = within(meter).getByRole('form', { name: 'Unassign Tongou PSF-X67 from Heat pump power meter' })
     fireEvent.change(within(end).getByLabelText('End time'), { target: { value: '26.11.2026 08:15' } })
     const submit = within(end).getByRole('button', { name: 'Unassign' })
@@ -316,7 +322,7 @@ describe('logical device management', () => {
     const archive = vi.spyOn(api, 'archiveLogicalDevice').mockResolvedValue({ id: 5 })
     view()
     const card = (await screen.findByRole('heading', { name: 'Loft thermometer' })).closest('.detail-card') as HTMLElement
-    fireEvent.click(within(card).getByRole('button', { name: 'Archive' }))
+    await choose('Loft thermometer', 'Archive', within(card))
     const form = within(card).getByRole('form', { name: 'Archive Loft thermometer' })
     const submit = within(form).getByRole('button', { name: 'Archive' })
     expect(submit).toBeDisabled()
@@ -333,8 +339,7 @@ describe('logical device management', () => {
     view()
     expect(await screen.findByRole('heading', { name: 'Heat pump power meter' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Create logical device' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Edit details' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Assign device' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Actions for/ })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('tab', { name: /Unassigned and new hardware/ }))
     expect(await screen.findByText('Not assigned to a logical device.')).toBeInTheDocument()
     expect(screen.getByText(/not necessarily offline or faulty/)).toBeInTheDocument()

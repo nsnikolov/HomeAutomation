@@ -221,6 +221,39 @@ describe('Devices search', () => {
     await waitFor(() => expect(cards()).toEqual(['Heatpump']))
   })
 
+  it('lists provider and logical devices as compact rows with provider, room, status and freshness (prompt 0087, point 7)', async () => {
+    const lastContact = new Date(Date.now() - 3 * 3600_000).toISOString()
+    const devices: Device[] = [
+      { ...physical[0], connectivity: 'offline', availability: 'offline', lastContactAt: lastContact,
+        endpoints: [{ id: 1, name: 'Main', capabilities: [], measurements: [reading('temperature', '°C', 21.5, 'stale')] }] },
+      { ...physical[1], availability: 'stale', quality: 'stale', lastContactAt: lastContact },
+      physical[2], physical[3],
+    ]
+    vi.mocked(api.logicalDevices).mockImplementation(async () => ({ canManage: true, devices: logicalDevices }))
+    show(devices)
+    // A manager also sees the Dashboard bindings card, so wait for the row itself.
+    await waitFor(() => expect(logicalNames()).toContain('Cooker meter'))
+
+    // Provider rows: name link, provider and model, the first reading muted when offline, the shared offline chip.
+    const boiler = screen.getByRole('link', { name: 'Boiler Sturgel' }).closest('.device-row') as HTMLElement
+    expect(boiler).toHaveAttribute('data-offline')
+    expect(within(boiler).getByText('Smart Life Tuya · TH sensor')).toBeInTheDocument()
+    expect(within(boiler).getByText('21.5 °C').closest('[data-stale]')).not.toBeNull()
+    expect(within(boiler).getByText(/^Офлайн от /)).toBeInTheDocument()
+    const cooker = screen.getByRole('link', { name: 'Kitchen cooker' }).closest('.device-row') as HTMLElement
+    expect(within(cooker).getByText('Stale')).toBeInTheDocument()
+    expect(within(cooker).getByText('преди 3 ч')).toBeInTheDocument()
+
+    // Logical rows: kind and room, the current hardware and its provider, the hardware's status, and actions only in the ⋯ menu.
+    const region = screen.getByRole('region', { name: 'Logical devices' })
+    const row = within(region).getByRole('heading', { name: 'Boiler Sturgel' }).closest('.logical-row') as HTMLElement
+    expect(within(row).getByText('Relay / smart switch · No room')).toBeInTheDocument()
+    expect(within(row).getByText(/^Офлайн от /)).toBeInTheDocument()
+    expect(within(row).queryByRole('button', { name: 'Replace device' })).not.toBeInTheDocument()
+    fireEvent.click(within(row).getByRole('button', { name: 'Actions for Boiler Sturgel' }))
+    expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Replace device', 'Unassign', 'Edit details', 'Archive'])
+  })
+
   it('shows one clear empty state when nothing matches instead of showing every device', async () => {
     show()
     await waitFor(() => expect(logicalNames()).toHaveLength(2))
