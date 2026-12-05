@@ -120,3 +120,12 @@ it('marks a Growatt output counter that disagrees with the inverter power as sus
   const chip = within(load).getByText('съмнително')
   expect(chip.getAttribute('title')).toContain('Slave 05.12.2026: Growatt отчита 34,7 kWh, а мощността му дава ~17,4 kWh')
 })
+
+it('says a surplus rule exists but has no energy estimate, and “Няма правило” only without one', async () => {
+  const known = day('2026-12-05', { surplusHours: 0, surplusKwh: null, surplusSimulated: true })
+  vi.spyOn(energyReportApi, 'report').mockResolvedValue(report({ from: '2026-12-05', to: '2026-12-05', days: [known], totals: known }))
+  show('/properties/1/report?date=2026-12-05')
+  const surplus = await screen.findByRole('region', { name: 'Бойлер от излишък' })
+  expect(surplus).toHaveTextContent('без оценка в kWh')
+  expect(surplus).not.toHaveTextContent('Няма правило')
+})

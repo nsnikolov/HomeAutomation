@@ -147,7 +147,8 @@ function ReportBody({ report, property }: { report: EnergyReport; property: Prop
         detail="приблизително: (консумация − внос) × цена" />
       <Tile icon={Flame} tone="heating" label="Бойлер от излишък" value={total.surplusHours != null ? `${decimal(total.surplusHours)} ч` : '—'}
         detail={total.surplusKwh != null ? `~${decimal(total.surplusKwh)} kWh (мощност × време)${total.surplusSimulated ? ' · симулация' : ''}`
-          : 'Няма правило „Излишък от солар → бойлер“.'} />
+          : total.surplusHours != null ? `без оценка в kWh (мощността на бойлера не е известна)${total.surplusSimulated ? ' · симулация' : ''}`
+            : 'Няма правило „Излишък от солар → бойлер“.'} />
     </div>
     {report.period === 'week' && <WeekChart days={report.days} />}
     <Devices day={total} />

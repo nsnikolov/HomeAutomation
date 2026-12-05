@@ -276,4 +276,8 @@ public sealed class EnergyReportTests
         var read = EnergyReportMath.WithShares(old);
         Assert.Equal((0.054, 0.314), (read.SolarShare, read.GridIndependence));
     }
+
+    [Fact]
+    public void TheSurplusRuleIsFoundByItsTemplateFamilyNotItsName() =>
+        Assert.Equal(["solar-surplus-episode", "solar-surplus-boiler"], AutomationTemplates.SolarSurplusCodes);
 }

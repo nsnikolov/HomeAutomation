@@ -174,13 +174,14 @@ export const alertsApi = {
 
 export const severityLabel: Record<Severity, string> = { info: 'Info', warning: 'Warning', critical: 'Critical' }
 
+/** Generated rule descriptions are Bulgarian, like the rest of the automation texts (overnight 4). */
 export const operatorLabel: Record<ConditionOperator, string> = {
-  equals: 'equals', notEquals: 'does not equal', lessThan: 'is below', lessThanOrEqual: 'is at or below', greaterThan: 'is above',
-  greaterThanOrEqual: 'is at or above', isTrue: 'is on', isFalse: 'is off', eventOccurred: 'occurred', stateChanged: 'changed',
+  equals: 'е равно на', notEquals: 'не е равно на', lessThan: 'е под', lessThanOrEqual: 'е най-много', greaterThan: 'е над',
+  greaterThanOrEqual: 'е поне', isTrue: 'е включено', isFalse: 'е изключено', eventOccurred: 'се случи', stateChanged: 'се промени',
 }
 
 export const aggregationLabel: Record<Aggregation, string> = {
-  single: 'the selected signal', any: 'any selected signal', all: 'every selected signal', sum: 'the sum of the selected signals',
+  single: 'избраният сигнал', any: 'някой от избраните сигнали', all: 'всеки от избраните сигнали', sum: 'сумата на избраните сигнали',
 }
 
 /**
@@ -214,19 +215,19 @@ export function conditions(group: RuleGroup): RuleCondition[] {
 
 const number = (value: number) => Number.isInteger(value) ? String(value) : value.toFixed(2).replace(/0+$/, '')
 const unitText = (unit: string | null | undefined) => !unit ? '' : unit === '%' ? '%' : ` ${unit}`
-const duration = (seconds: number) => seconds % 3600 === 0 && seconds >= 3600 ? `${seconds / 3600} h`
-  : seconds % 60 === 0 && seconds >= 60 ? `${seconds / 60} min` : `${seconds} s`
+const duration = (seconds: number) => seconds % 3600 === 0 && seconds >= 3600 ? `${seconds / 3600} ч`
+  : seconds % 60 === 0 && seconds >= 60 ? `${seconds / 60} мин` : `${seconds} s`
 
-export const unavailableSignal = 'an unavailable signal'
+export const unavailableSignal = 'недостъпен сигнал'
 
 /** A readable sentence for one condition, using catalog labels and never raw identifiers. */
 export function conditionText(condition: RuleCondition, labels: Map<string, string>) {
   const names = condition.signals.map(signal => labels.get(signalKey(signal)) ?? unavailableSignal)
   const subject = condition.signals.length > 1
-    ? `${condition.aggregation === 'all' ? 'every one of' : condition.aggregation === 'sum' ? 'the sum of' : 'any of'} ${names.join(', ')}`
-    : names[0] ?? 'a signal'
-  if (condition.operator === 'eventOccurred') return `${subject} in the last ${duration(condition.windowSeconds ?? 0)}`
-  if (condition.operator === 'stateChanged') return `${subject} changed in the last ${duration(condition.windowSeconds ?? 0)}`
+    ? `${condition.aggregation === 'all' ? 'всеки от' : condition.aggregation === 'sum' ? 'сумата на' : 'някой от'} ${names.join(', ')}`
+    : names[0] ?? 'сигнал'
+  if (condition.operator === 'eventOccurred') return `${subject} през последните ${duration(condition.windowSeconds ?? 0)}`
+  if (condition.operator === 'stateChanged') return `${subject} се промени през последните ${duration(condition.windowSeconds ?? 0)}`
   if (condition.operator === 'isTrue' || condition.operator === 'isFalse') return `${subject} ${operatorLabel[condition.operator]}`
   const value = condition.number != null ? `${number(condition.number)}${unitText(condition.unit)}` : condition.text ?? ''
   return `${subject} ${operatorLabel[condition.operator]} ${value}`
@@ -234,16 +235,16 @@ export function conditionText(condition: RuleCondition, labels: Map<string, stri
 
 export function groupText(group: RuleGroup, labels: Map<string, string>, nested = false): string {
   const parts = group.children.map(node => node.condition ? conditionText(node.condition, labels) : node.group ? groupText(node.group, labels, true) : '')
-  const text = parts.join(group.operator === 'and' ? ' AND ' : ' OR ')
+  const text = parts.join(group.operator === 'and' ? ' И ' : ' ИЛИ ')
   return nested && parts.length > 1 ? `(${text})` : text
 }
 
-/** The editor's summary, for example: When … AND …, create or escalate a Critical grid outage incident. */
+/** The editor's summary, for example: Когато … И … в продължение на 2 мин, отвори или ескалирай инцидент „Grid outage“ (Critical). */
 export function ruleSummary(input: Pick<AlertRuleInput, 'definition' | 'severity' | 'correlationKey' | 'incidentTitle' | 'name' | 'activationSeconds'>,
   labels: Map<string, string>) {
-  const family = input.incidentTitle?.trim() || (input.correlationKey ? input.correlationKey.replace(/[.:_-]+/g, ' ') : input.name.trim() || 'this rule')
-  const timing = input.activationSeconds > 0 ? ` for ${duration(input.activationSeconds)}` : ''
-  return `When ${groupText(input.definition, labels)}${timing}, ${input.correlationKey ? 'create or escalate' : 'create'} a ${severityLabel[input.severity]} ${family.toLowerCase()} incident.`
+  const family = input.incidentTitle?.trim() || (input.correlationKey ? input.correlationKey.replace(/[.:_-]+/g, ' ') : input.name.trim() || 'това правило')
+  const timing = input.activationSeconds > 0 ? ` в продължение на ${duration(input.activationSeconds)}` : ''
+  return `Когато ${groupText(input.definition, labels)}${timing}, ${input.correlationKey ? 'отвори или ескалирай' : 'отвори'} инцидент „${family}“ (${severityLabel[input.severity]}).`
 }
 
 export const formatDuration = duration

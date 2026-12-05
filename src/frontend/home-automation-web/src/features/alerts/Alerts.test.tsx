@@ -48,7 +48,7 @@ afterEach(() => vi.restoreAllMocks())
 
 it('summarizes a composite rule in plain words and validates before saving', () => {
   expect(ruleSummary(gridLowBattery, labels)).toBe(
-    'When Inverter A · AC input voltage is below 10 V AND Battery · Battery SOC is below 50%, create or escalate a Critical grid outage incident.')
+    'Когато Inverter A · AC input voltage е под 10 V И Battery · Battery SOC е под 50%, отвори или ескалирай инцидент „Grid outage“ (Critical).')
   expect(validateRule(emptyRule())).toEqual(['Give the rule a name.', 'Add at least one condition.'])
   const wrongSide = structuredClone(gridLowBattery)
   wrongSide.definition.children[1].condition!.recoveryNumber = 45
@@ -72,15 +72,15 @@ it('builds a rule visually, offers only valid comparisons per signal type, previ
   fireEvent.click(screen.getByRole('button', { name: 'Add condition' }))
   const condition = within(screen.getByRole('group', { name: 'Condition c1' }))
   fireEvent.change(condition.getByLabelText('Signal'), { target: { value: relay.key } })
-  expect(condition.getByLabelText('Comparison')).toHaveTextContent('is on')
-  expect(within(condition.getByLabelText('Comparison')).queryByRole('option', { name: 'is below' })).not.toBeInTheDocument()
+  expect(condition.getByLabelText('Comparison')).toHaveTextContent('е включено')
+  expect(within(condition.getByLabelText('Comparison')).queryByRole('option', { name: 'е под' })).not.toBeInTheDocument()
   expect(condition.queryByLabelText(/Threshold/)).not.toBeInTheDocument()
 
   fireEvent.change(condition.getByLabelText('Signal'), { target: { value: soc.key } })
   fireEvent.change(condition.getByLabelText('Comparison'), { target: { value: 'lessThan' } })
   fireEvent.change(condition.getByLabelText('Threshold (%)'), { target: { value: '35' } })
   fireEvent.change(condition.getByLabelText('Хистерезис (%)'), { target: { value: '5' } })
-  expect(screen.getByText(/When Battery · Battery SOC is below 35% for 1 min, create a Warning battery low incident\./)).toBeInTheDocument()
+  expect(screen.getByText(/Когато Battery · Battery SOC е под 35% в продължение на 1 мин, отвори инцидент „Battery low“ \(Warning\)\./)).toBeInTheDocument()
 
   fireEvent.click(screen.getByRole('button', { name: 'Preview with latest readings' }))
   const table = await screen.findByRole('region', { name: 'Rule preview' })
@@ -106,7 +106,7 @@ it('nests a group and lets several signals be combined with every or any', () =>
   expect(screen.getByLabelText('Combine')).toHaveValue('all')
   fireEvent.click(screen.getAllByRole('button', { name: 'Add group' })[0])
   expect(screen.getByRole('group', { name: 'Condition group' })).toBeInTheDocument()
-  expect(screen.getByText(/every one of Inverter A · AC input voltage, Inverter B · AC input voltage is below 0 V AND Inverter A · AC input voltage is below 0 V /)).toBeInTheDocument()
+  expect(screen.getByText(/всеки от Inverter A · AC input voltage, Inverter B · AC input voltage е под 0 V И Inverter A · AC input voltage е под 0 V /)).toBeInTheDocument()
 })
 
 const rule = (patch: Partial<AlertRuleView>): AlertRuleView => ({
@@ -136,7 +136,7 @@ it('lists rules with severity, summary, last trigger and incident, and changes t
   const table = await screen.findByRole('table')
   const row = within(table).getByText('Grid outage with low battery').closest('tr')!
   expect(within(row).getAllByText('Critical').length).toBeGreaterThan(0)
-  expect(await within(row).findByText(/Inverter A · AC input voltage is below 10 V AND Battery · Battery SOC is below 50%/)).toBeInTheDocument()
+  expect(await within(row).findByText(/Inverter A · AC input voltage е под 10 V И Battery · Battery SOC е под 50%/)).toBeInTheDocument()
   expect(within(row).getByText('Active')).toBeInTheDocument()
   expect(within(table).getByText(/moved to another property/)).toBeInTheDocument()
   expect(within(table).getByText('Never')).toBeInTheDocument()

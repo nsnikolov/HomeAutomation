@@ -163,11 +163,11 @@ public static class AutomationRules
     /// <summary>Read-only equipment is never a target, even when someone sets allowAutomation on it.</summary>
     public static string? NeverTargetReason(string provider, string kind) => provider switch
     {
-        "tuya" => "Smart Life / Tuya devices are read-only.",
-        "growatt" => "Growatt inverters are read-only.",
-        "daikin" when kind == nameof(DeviceKind.HeatPump) => "Daikin Altherma heat pumps are read-only.",
+        "tuya" => "Устройствата Smart Life / Tuya са само за четене.",
+        "growatt" => "Инверторите Growatt са само за четене.",
+        "daikin" when kind == nameof(DeviceKind.HeatPump) => "Термопомпата Daikin Altherma е само за четене.",
         "daikin" or "ewelink" => null,
-        _ => "This device cannot be controlled.",
+        _ => "Това устройство не може да се управлява.",
     };
 
     /// <summary>Validates everything that does not need the database. Devices and capabilities are checked against the property.</summary>

@@ -95,7 +95,7 @@ it('keeps the Growatt shared battery SOC selected with its comparisons, % thresh
   expect(condition.queryByText(/no longer/i)).not.toBeInTheDocument()
   expect(condition.queryByRole('option', { name: /Unavailable signal/ })).not.toBeInTheDocument()
   expect(within(condition.getByLabelText('Comparison')).getAllByRole('option').map(option => option.textContent))
-    .toEqual(['is below', 'is at or below', 'is above', 'is at or above', 'equals', 'does not equal'])
+    .toEqual(['е под', 'е най-много', 'е над', 'е поне', 'е равно на', 'не е равно на'])
   expect(condition.getByLabelText('Threshold (%)')).toBeInTheDocument()
   expect(condition.getByText(/Latest reading 38%, observed/)).toBeInTheDocument()
 })
@@ -114,7 +114,7 @@ it('keeps the Growatt Master AC input voltage selected and its threshold visible
   expect(signal).toHaveValue(voltage.key)
   expect(condition.getByLabelText('Threshold (V)')).toHaveValue(180)
   expect(condition.getByText(/Latest reading 244.5 V/)).toBeInTheDocument()
-  expect(screen.getByText(/When Growatt Master · AC input voltage is at or below 180 V for 1 min/)).toBeInTheDocument()
+  expect(screen.getByText(/Когато Growatt Master · AC input voltage е най-много 180 V в продължение на 1 мин/)).toBeInTheDocument()
   // Another Growatt meter of the same metric can be added; both stay checked by identity.
   fireEvent.click(condition.getByRole('checkbox', { name: 'Growatt Slave · AC input voltage' }))
   expect(condition.getByRole('checkbox', { name: 'Growatt Slave · AC input voltage' })).toBeChecked()
@@ -131,7 +131,7 @@ it('initializes the Battery low template with its signal selected and its thresh
   expect(condition.getByLabelText('Threshold (%)')).toHaveValue(35)
   expect(condition.getByLabelText('Хистерезис (%)')).toHaveValue(5)
   expect(screen.getByLabelText('Enabled')).not.toBeChecked()
-  expect(screen.getByText(/When Growatt shared battery · Main · Battery SOC is below 35% for 2 min/)).toBeInTheDocument()
+  expect(screen.getByText(/Когато Growatt shared battery · Main · Battery SOC е под 35% в продължение на 2 мин/)).toBeInTheDocument()
 })
 
 it('describes the grid outage setup with device names, comparisons and thresholds, and creates nothing until confirmed', async () => {
@@ -141,9 +141,9 @@ it('describes the grid outage setup with device names, comparisons and threshold
   fireEvent.click(await screen.findByRole('button', { name: 'Set up grid outage alerts' }))
   const dialog = await screen.findByRole('dialog')
   await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Create and enable both rules' })).toBeEnabled())
-  expect(dialog).toHaveTextContent('Grid power lost: When every one of Growatt Master · AC input voltage, Growatt Slave · AC input voltage is at or below 10 V')
+  expect(dialog).toHaveTextContent('Grid power lost: Когато всеки от Growatt Master · AC input voltage, Growatt Slave · AC input voltage е най-много 10 V')
   expect(dialog).toHaveTextContent(
-    'AND Growatt shared battery · Main · Battery SOC is below 50% for 2 min, create or escalate a Critical grid outage incident.')
+    'И Growatt shared battery · Main · Battery SOC е под 50% в продължение на 2 мин, отвори или ескалирай инцидент „Grid outage“ (Critical).')
   expect(dialog).not.toHaveTextContent('unavailable')
   fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
   expect(create).not.toHaveBeenCalled()
@@ -172,7 +172,7 @@ it('offers distinct signals with equal names separately and never merges them by
   expect(within(signal).getByRole('option', { name: 'Heatpump (Altherma) went offline' })).toBeInTheDocument()
   fireEvent.change(signal, { target: { value: twin.key } })
   expect(signal).toHaveValue(twin.key)
-  expect(condition.getByLabelText('Comparison')).toHaveTextContent('occurred')
+  expect(condition.getByLabelText('Comparison')).toHaveTextContent('се случи')
 })
 
 it('saves exactly the catalog signal identity and keeps a stored rule unchanged when it is opened and saved', async () => {
@@ -252,7 +252,7 @@ it('keeps an unavailable stored signal as it is, explains why and never substitu
   expect(signal).toHaveAttribute('aria-invalid', 'true')
   expect(signal).toHaveAccessibleDescription(/no longer offers/)
   expect(condition.getByLabelText('Threshold (%)')).toHaveValue(35)
-  expect(screen.getByText(/When an unavailable signal is below 35%/)).toBeInTheDocument()
+  expect(screen.getByText(/Когато недостъпен сигнал е под 35%/)).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Save rule' }))
   await waitFor(() => expect(update).toHaveBeenCalledTimes(1))
   expect(update.mock.calls[0][2].definition.children[0].condition!.signals).toEqual([gone])

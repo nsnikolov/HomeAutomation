@@ -1,7 +1,7 @@
 import { PageHeader } from '../../shared/PageHeader'
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, useSearchParams } from 'react-router'
+import { Link } from 'react-router'
 import {
   AlertApiError, alertsApi, groupText, ruleSummary, signalIndex, type AlertRuleInput, type AlertRuleView, type Severity,
 } from '../../shared/alerts'
@@ -12,7 +12,7 @@ import { Badge, Button, Card } from '../../shared/ui'
 import { formatDateTime } from '../../shared/dates'
 import { SeverityBadge } from './AlertBits'
 import { emptyRule, RuleEditor } from './RuleEditor'
-import { automationTemplateParam, AutomationsSection } from '../automations/AutomationsSection'
+import { AutomationsSection } from '../automations/AutomationsSection'
 
 type Editing = { input: AlertRuleInput; ruleId?: number; revision?: number } | null
 type StatusFilter = '' | 'enabled' | 'disabled' | 'active'
@@ -23,10 +23,11 @@ type StatusFilter = '' | 'enabled' | 'disabled' | 'active'
  */
 export function AutomationsPage({ property, properties }: { property: Property; properties: Property[] }) {
   return <section aria-label="Automations">
-    <PageHeader title="Automations"
-      description="Alert rules watch telemetry and create incidents and notifications. They never switch or control equipment." />
+    <PageHeader title="Аларми и автоматизации"
+      description="Алармите следят данните и създават инциденти и известия. Автоматизациите действат върху устройствата и по подразбиране само симулират." />
     <section aria-labelledby="automations-alerts" className="automations-part">
       <h2 id="automations-alerts" className="automations-part-title">Аларми</h2>
+      <p className="muted">Алармите само създават инциденти и известия; те не управляват устройства.</p>
       <AlertRules property={property} properties={properties} />
     </section>
     <section aria-labelledby="automations-actions" className="automations-part">
@@ -49,7 +50,6 @@ export function AlertRules({ property, properties }: { property: Property; prope
   const [gridSetup, setGridSetup] = useState(false)
   const [deleting, setDeleting] = useState<AlertRuleView | null>(null)
   const [notice, setNotice] = useState('')
-  const [, setParams] = useSearchParams()
   const key = ['property', selected.id, 'alerts']
   const list = useQuery({ queryKey: [...key, 'rules'], queryFn: ({ signal }) => alertsApi.rules(selected.id, signal), retry: false })
   const catalog = useQuery({ queryKey: [...key, 'catalog'], queryFn: ({ signal }) => alertsApi.catalog(selected.id, signal), retry: false,
@@ -101,11 +101,6 @@ export function AlertRules({ property, properties }: { property: Property; prope
         <Button disabled={!catalog.data} onClick={() => { setNotice(''); setEditing({ input: emptyRule() }) }}>New rule</Button>
         <Button variant="outline" aria-expanded={templatesOpen} onClick={() => setTemplatesOpen(!templatesOpen)}>Templates</Button>
         {templates.data?.gridOutageSetup && <Button variant="outline" onClick={() => setGridSetup(true)}>Set up grid outage alerts</Button>}
-        {selected.id === property.id && ([['grid-outage', 'Автоматизация: Отпадане на мрежата'], ['solar-surplus', 'Автоматизация: Излишък от солар → бойлер']] as const)
-          .map(([code, text]) => <Button key={code} variant="outline" onClick={() => {
-            setParams(current => { const next = new URLSearchParams(current); next.set(automationTemplateParam, code); return next })
-            document.getElementById('automations-actions')?.scrollIntoView?.({ behavior: 'smooth' })
-          }}>{text}</Button>)}
       </>}
     </div>
     {notice && <p role="status" className="notice">{notice}</p>}

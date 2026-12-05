@@ -106,6 +106,9 @@ internal static class AutomationTemplates
     }
 
     public const string SolarSurplusEpisodeCode = "solar-surplus-episode";
+
+    /// <summary>Every template code of the solar surplus family: the episode template and the stage-1 example.</summary>
+    public static readonly string[] SolarSurplusCodes = [SolarSurplusEpisodeCode, SolarCode];
     public const double SurplusImportWatts = 150;
     public const double SurplusDischargeWatts = 150;
     public const double SurplusEndWatts = 300;

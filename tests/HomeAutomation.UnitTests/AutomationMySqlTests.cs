@@ -44,7 +44,7 @@ public sealed class AutomationMySqlTests
         var overview = (await store.OverviewAsync(f.Viewer, f.Property, default))!;
         Assert.False(overview.CanManage);
         Assert.False(overview.Settings.Live);
-        Assert.Contains(overview.Rules.Single().Warnings, warning => warning.Contains("does not allow automation", StringComparison.Ordinal));
+        Assert.Contains(overview.Rules.Single().Warnings, warning => warning.Contains("не разрешава автоматизация", StringComparison.Ordinal));
 
         // Hold period: 800 + 900 W and 95% must hold for 10 minutes.
         await SolarAsync(f, 800, 900, 95, T0.AddSeconds(-30));

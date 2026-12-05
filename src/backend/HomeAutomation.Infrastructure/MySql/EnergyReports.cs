@@ -303,9 +303,11 @@ public sealed class EnergyReports(Database database, TimeProvider clock, ITeleme
     {
         try
         {
+            // The surplus rule is found by its template family, never by name: the episode template and the stage-1 example.
             var rules = (await db.QueryAsync<long>(Query("""
-                SELECT id FROM automation_rules WHERE property_id = @property AND template_code = @code
-                """, ct, new { property, code = AutomationTemplates.SolarSurplusEpisodeCode }))).ToArray();
+                SELECT id FROM automation_rules
+                WHERE property_id = @property AND deleted_at_utc IS NULL AND template_code IN @codes
+                """, ct, new { property, codes = AutomationTemplates.SolarSurplusCodes }))).ToArray();
             if (rules.Length == 0) return (null, null, false);
             var intervals = await AutomationStatistics.ReadAsync(db, property, rules, start, end, now, ct);
             var period = AutomationStatistics.Period(intervals, null, start, end < now ? end : now, now);

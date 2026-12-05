@@ -207,7 +207,7 @@ describe('page', () => {
       relay({ id: 'p', name: 'Heatpump', connectivity: 'offline', relay: false })], { status: 'partial' }))
     view()
     expect(await screen.findByText('2 онлайн · 1 офлайн · 1 включени')).toBeInTheDocument()
-    expect(screen.getByText(/^Синхронизирано \d\d:\d\d/)).toHaveTextContent(/· следваща \d\d:\d\d/)
+    expect(screen.getByText(/^Синхронизирано \d\d:\d\d/)).toHaveTextContent(/· следваща (\d\d\.\d\d\.\d{4}, )?\d\d:\d\d/)
     expect(screen.getByText('Частични данни')).toHaveAttribute('title', 'eWeLink returned a partial inventory.')
     expect(ewelinkSummary([])).toBe('0 онлайн · 0 офлайн · 0 включени')
   })
@@ -307,11 +307,12 @@ describe('today energy', () => {
     expect(within(row('Cooker')).getByText('оценка')).toHaveAttribute('title',
       'Изчислено от моментната мощност · покритие 78% от деня · обновено 23:45')
 
-    expect(row('Heatpump')).toHaveTextContent(/^Днес: —/)
-    expect(row('Heatpump').getAttribute('title')).toMatch(/покриват само 6% от изминалата част от деня/)
-    expect(row('Inverter out')).toHaveTextContent(/^Днес: —/)
+    // Too little coverage: a short “оценка 6%” chip, the explanation only in the tooltip.
+    expect(row('Heatpump')).toHaveTextContent(/^Днес: —оценка 6%$/)
+    expect(within(row('Heatpump')).getByText('оценка 6%').getAttribute('title')).toMatch(/покриват само 6% от изминалата част от деня/)
+    expect(row('Inverter out')).toHaveTextContent(/^Днес: —няма данни$/)
     expect(row('Inverter out')).toHaveAttribute('title', 'Няма записана мощност от полунощ · обновено 23:45')
-    expect(row('Inverter In')).toHaveTextContent(/^Днес: —/)
+    expect(row('Inverter In')).toHaveTextContent(/^Днес: —няма данни$/)
     expect(row('Inverter In').getAttribute('title')).toMatch(/още не е изчислена/)
     expect(document.body.textContent).not.toMatch(/UTC|21:45/)
   })

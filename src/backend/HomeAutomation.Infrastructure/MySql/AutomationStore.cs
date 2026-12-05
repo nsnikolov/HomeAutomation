@@ -15,7 +15,7 @@ public sealed class AutomationStore(Database database, TimeProvider clock, IEnum
     IAutomationTrigger? trigger = null, TelemetryHoldPolicy? holdPolicy = null) : IAutomations
 {
     private readonly TelemetryHoldPolicy holds = holdPolicy ?? TelemetryHoldPolicy.Defaults();
-    internal const string NoLiveMessage = "Live execution is off for this property. Rules run as a simulation until an Owner turns it on in Settings.";
+    internal const string NoLiveMessage = "Реалното изпълнение е изключено за този имот. Правилата вървят като симулация, докато собственик не го включи в Настройки.";
 
     public async Task<AutomationOverview?> OverviewAsync(string user, long property, CancellationToken ct)
     {
@@ -520,9 +520,9 @@ public sealed class AutomationStore(Database database, TimeProvider clock, IEnum
         var warnings = new List<string>();
         foreach (var action in input.Actions.Concat((input.Steps ?? []).Where(step => step.Enabled).SelectMany(step => step.Actions)))
         {
-            if (!targets.TryGetValue(action.DeviceId, out var target)) warnings.Add("A target device moved to another property or was removed.");
+            if (!targets.TryGetValue(action.DeviceId, out var target)) warnings.Add("Целево устройство е преместено в друг имот или е премахнато.");
             else if (!target.Eligible) warnings.Add($"{target.Name}: {target.IneligibleReason}");
-            else if (!target.AllowAutomation) warnings.Add($"{target.Name} does not allow automation yet; its actions are skipped.");
+            else if (!target.AllowAutomation) warnings.Add($"{target.Name} още не разрешава автоматизация; действията му се пропускат.");
         }
         if (input.Mode == AutomationMode.Live && !settings.Live) warnings.Add(NoLiveMessage);
         var mode = AutomationGuards.Effective(input.Mode, settings.Live, settings.Stopped);

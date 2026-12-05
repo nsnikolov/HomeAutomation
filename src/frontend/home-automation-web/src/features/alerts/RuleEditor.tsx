@@ -103,7 +103,7 @@ export function RuleEditor({ property, catalog, initial, ruleId, revision, onSav
 
   return <Card className="rule-editor">
     <h2>{ruleId === undefined ? 'New alert rule' : `Edit ${initial.name}`}</h2>
-    <p className="muted">Alert rules create incidents and notifications. They never switch or control equipment.</p>
+    <p className="muted">Алармата създава инциденти и известия; тя не управлява устройства.</p>
     <div className="rule-fields">
       <label>Name<Input value={input.name} maxLength={120} onChange={event => update({ name: event.target.value })} /></label>
       <label>Severity<select className="input select-input" value={input.severity}
@@ -148,7 +148,7 @@ export function RuleEditor({ property, catalog, initial, ruleId, revision, onSav
         onChange={event => update({ notifications: { ...policy, suppressWhileActive: event.target.value.trim().toLowerCase() || null } })} /></label>
     </fieldset>
 
-    <p className="rule-summary" aria-live="polite">{conditions(input.definition).length > 0 ? ruleSummary(input, labels) : 'Add a condition to see a summary.'}</p>
+    <p className="rule-summary" aria-live="polite">{conditions(input.definition).length > 0 ? ruleSummary(input, labels) : 'Добави условие, за да видиш описанието.'}</p>
     {shownErrors.length > 0 && <ul className="form-error" role="alert">{shownErrors.map(error => <li key={error}>{error}</li>)}</ul>}
     {save.isError && <p className="form-error" role="alert">{save.error instanceof AlertApiError ? save.error.message : 'The rule could not be saved.'}</p>}
     <div className="filters">
@@ -273,9 +273,9 @@ function ConditionEditor({ condition, index, timeZone, onChange, onRemove }: {
         onChange={event => toggleExtra(entry, event.target.checked)} />{entry.label}</label>)}
       {condition.signals.length > 1 && <label>Combine<select className="input select-input" value={condition.aggregation}
         onChange={event => onChange({ ...condition, aggregation: event.target.value as 'any' | 'all' | 'sum' })}>
-        <option value="all">True when {aggregationLabel.all} matches</option>
-        <option value="any">True when {aggregationLabel.any} matches</option>
-        {numeric && primary?.signal.kind === 'measurement' && <option value="sum">Compare {aggregationLabel.sum}</option>}
+        <option value="all">Вярно, когато {aggregationLabel.all} отговарят</option>
+        <option value="any">Вярно, когато {aggregationLabel.any} отговаря</option>
+        {numeric && primary?.signal.kind === 'measurement' && <option value="sum">Сравни {aggregationLabel.sum}</option>}
       </select></label>}
     </fieldset>}
     <label>Comparison<select className="input select-input" value={operator} onChange={event => setOperator(event.target.value as ConditionOperator)}>
