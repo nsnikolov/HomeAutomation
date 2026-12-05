@@ -165,7 +165,8 @@ public sealed class EnergyReports(Database database, TimeProvider clock, ITeleme
     internal async Task<EnergyDay> DayAsync(MySqlConnection db, long property, DateOnly date, TimeZoneInfo zone, DateTimeOffset now, CancellationToken ct)
     {
         var stored = await StoredAsync(db, property, date, ct);
-        if (stored is not null && (stored.Closed || !Due(stored, date, zone, now)) && AlertJson.Read<EnergyDay>(stored.Detail) is { } day) return day;
+        if (stored is not null && (stored.Closed || !Due(stored, date, zone, now)) && AlertJson.Read<EnergyDay>(stored.Detail) is { } day)
+            return EnergyReportMath.WithShares(day);
         return await ComputeAndStoreAsync(db, property, date, zone, now, ct);
     }
 
@@ -207,19 +208,26 @@ public sealed class EnergyReports(Database database, TimeProvider clock, ITeleme
             var read = await history.ReadAsync(property, new HistoryQuery(new(null, device, null, null, metric), HistoryResolution.Day, start, end, date, date), ct);
             return read is { Status: HistoryReadStatus.Found, Result.Buckets: [var bucket, ..] } ? bucket : null;
         }
-        var inverters = (await db.QueryAsync<long>(Query("""
-            SELECT id FROM devices WHERE property_id = @property AND retired_at_utc IS NULL AND inventory_key LIKE 'growatt:%' AND kind = 'Inverter'
+        var inverters = (await db.QueryAsync<(long Id, string Name)>(Query("""
+            SELECT id, COALESCE(display_name, name) FROM devices
+            WHERE property_id = @property AND retired_at_utc IS NULL AND inventory_key LIKE 'growatt:%' AND kind = 'Inverter'
             ORDER BY id
             """, ct, new { property }))).ToArray();
+        var checks = new List<EnergyCheck>();
         var solar = new List<EnergyAmount>();
         var load = new List<EnergyAmount>();
         var import = new List<EnergyAmount>();
         var charged = new List<EnergyAmount>();
         var discharged = new List<EnergyAmount>();
-        foreach (var inverter in inverters)
+        foreach (var (inverter, name) in inverters)
         {
             solar.Add(Counter(await Bucket(inverter, Metric.PvEnergyToday)));
-            load.Add(Counter(await Bucket(inverter, Metric.OutputEnergyToday)));
+            var output = Counter(await Bucket(inverter, Metric.OutputEnergyToday));
+            load.Add(output);
+            // Growatt's output counter is used as reported; one far from the inverter's own output power is marked suspicious.
+            if (EnergyReportMath.Check(date, inverter, name, Metric.OutputEnergyToday, output,
+                    Integrated(await Bucket(inverter, Metric.ActivePower), positive: true)) is { } check)
+                checks.Add(check);
             import.Add(Integrated(await Bucket(inverter, Metric.AcInputPower), positive: true));
             var battery = await Bucket(inverter, Metric.BatteryPower);
             charged.Add(Integrated(battery, positive: true));
@@ -245,7 +253,8 @@ public sealed class EnergyReports(Database database, TimeProvider clock, ITeleme
         var consumption = EnergyReportMath.Sum(load);
         var grid = EnergyReportMath.Sum(import);
         return new EnergyDay(date, start, end, now >= end + CloseGrace, EnergyReportMath.Sum(solar), consumption, grid, EnergyReportMath.Sum(charged),
-            EnergyReportMath.Sum(discharged), devices, EnergyReportMath.SolarShare(consumption, grid), hours, kwhSurplus, simulated, now);
+            EnergyReportMath.Sum(discharged), devices, EnergyReportMath.SolarShare(EnergyReportMath.Sum(solar), consumption), hours, kwhSurplus,
+            simulated, now, EnergyReportMath.GridIndependence(consumption, grid), checks);
     }
 
     /// <summary>A Growatt daily counter: measured, partial when History marks it incomplete or it is missing.</summary>

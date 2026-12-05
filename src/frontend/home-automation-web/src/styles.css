@@ -814,7 +814,8 @@ h3 { font-size: .98rem; font-weight: 650; }
 .report-toolbar { align-items: end; }
 .report-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; margin: 12px 0; }
 .report-tile { display: flex; gap: 12px; align-items: flex-start; padding: 14px; }
-.report-tile-label { margin: 0; font-size: 13px; color: #5c6670; }
+.report-tile-label { margin: 0; font-size: 13px; color: #5c6670; display: flex; align-items: center; gap: 4px; }
+.report-formula { color: #5c6670; cursor: help; flex: none; }
 .report-tile-value { margin: 2px 0; font-size: 22px; font-weight: 700; color: #1d2733; }
 .report-tile-detail { margin: 0; font-size: 12px; }
 .report-tile-marks { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 0; }

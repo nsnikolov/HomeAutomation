@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { BatteryCharging, ChevronLeft, ChevronRight, Euro, Flame, Gauge, House, Sun, UtilityPole } from 'lucide-react'
+import { BatteryCharging, ChevronLeft, ChevronRight, Euro, Flame, Gauge, House, Info, ShieldCheck, Sun, UtilityPole } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { useSearchParams } from 'react-router'
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
@@ -9,12 +9,14 @@ import { PageHeader } from '../../shared/PageHeader'
 import { ViewToggle } from '../../shared/ViewToggle'
 import { formatCalendarDate, formatDateTime } from '../../shared/dates'
 import {
-  decimal, energyReportApi, EnergyReportError, euro, kwhText, type EnergyAmount, type EnergyDay, type EnergyReport, type EnergyReportSettings,
+  decimal, energyReportApi, EnergyReportError, euro, kwhText, type EnergyAmount, type EnergyCheck, type EnergyDay, type EnergyReport,
+  type EnergyReportSettings,
 } from '../../shared/energyReport'
 import type { Property } from '../../shared/types'
 import { Button, Card, Input } from '../../shared/ui'
 import { useNotificationReads } from '../alerts/NotificationCenter'
 import { deviceLabel } from '../../shared/deviceLabels'
+import { gridIndependenceFormula, gridIndependenceLabel, solarShareFormula, solarShareLabel } from '../../shared/energyShares'
 
 /** The report lists eWeLink relays (power integration) and the Daikin heat pump (ONECTA consumption). */
 const reportKinds: Record<string, string> = { ewelink: 'smartswitch', daikin: 'heatpump' }
@@ -49,18 +51,31 @@ function Marks({ amount }: { amount: EnergyAmount }) {
   </>
 }
 
-function Tile({ icon: Icon, tone, label, value, detail, amount }: {
-  icon: LucideIcon; tone: string; label: string; value: string; detail?: string; amount?: EnergyAmount
+function Tile({ icon: Icon, tone, label, value, detail, amount, formula, warning }: {
+  icon: LucideIcon; tone: string; label: string; value: string; detail?: string; amount?: EnergyAmount; formula?: string
+  warning?: { label: string; title: string } | null
 }) {
   return <Card className="report-tile" aria-label={label}>
     <span className="monitor-tile-icon" data-tone={tone} aria-hidden><Icon size={18} /></span>
     <div>
-      <p className="report-tile-label">{label}</p>
+      <p className="report-tile-label" title={formula}>{label}{formula && <Info size={13} className="report-formula" aria-label={formula} />}</p>
       <p className="report-tile-value">{value}</p>
       {detail && <p className="muted report-tile-detail">{detail}</p>}
-      {amount && <p className="report-tile-marks"><Marks amount={amount} /></p>}
+      {(amount || warning) && <p className="report-tile-marks">{amount && <Marks amount={amount} />}
+        {warning && <span className="daikin-chip" data-tone="warn" title={warning.title}>{warning.label}</span>}</p>}
     </div>
   </Card>
+}
+
+/** „съмнително“ when a Growatt daily counter disagrees with the same inverter's integrated power; the tooltip names both values. */
+function suspicious(checks: EnergyCheck[] | null | undefined, metric: string) {
+  const list = (checks ?? []).filter(check => check.metric === metric)
+  if (list.length === 0) return null
+  return {
+    label: 'съмнително',
+    title: list.map(check => `${check.name} ${formatCalendarDate(check.date)}: Growatt отчита ${decimal(check.counterKwh)} kWh, а мощността му `
+      + `дава ~${decimal(check.integratedKwh)} kWh`).join('; ') + '. Стойността е показана, както я дава Growatt.',
+  }
 }
 
 /**
@@ -117,13 +132,17 @@ function ReportBody({ report, property }: { report: EnergyReport; property: Prop
     {open && <p className="muted">Текущият ден още не е приключил; стойностите се обновяват на 15 минути и се затварят след полунощ.</p>}
     <div className="report-tiles">
       <Tile icon={Sun} tone="solar" label="Солар произведено" value={kwhText(total.solar)} amount={total.solar} />
-      <Tile icon={House} tone="power" label="Консумация" value={kwhText(total.consumption)} amount={total.consumption} />
+      <Tile icon={House} tone="power" label="Консумация" value={kwhText(total.consumption)} amount={total.consumption}
+        warning={suspicious(total.checks, 'OutputEnergyToday')} />
       <Tile icon={UtilityPole} tone="grid" label="Внос от мрежата" value={kwhText(total.gridImport)} amount={total.gridImport}
         detail={report.cost.importCost != null ? `Цена ${euro(report.cost.importCost)}` : 'Задай цена на kWh в настройките по-долу.'} />
       <Tile icon={BatteryCharging} tone="battery" label="Батерия" value={`+${kwhText(total.batteryCharged)} / −${kwhText(total.batteryDischarged)}`}
         detail="заредено / разредено" amount={total.batteryCharged.source === 'estimated' ? total.batteryCharged : total.batteryDischarged} />
-      <Tile icon={Gauge} tone="target" label="Дял на солара" value={total.solarShare != null ? `~${Math.round(total.solarShare * 100)}%` : '—'}
-        detail="от консумацията, приблизително" />
+      <Tile icon={Gauge} tone="solar" label={solarShareLabel} value={total.solarShare != null ? `${Math.round(total.solarShare * 100)}%` : '—'}
+        detail="произведено от солар спрямо консумацията" formula={solarShareFormula} />
+      <Tile icon={ShieldCheck} tone="target" label={gridIndependenceLabel}
+        value={total.gridIndependence != null ? `~${Math.round(total.gridIndependence * 100)}%` : '—'}
+        detail="солар и батерия, приблизително" formula={gridIndependenceFormula} />
       <Tile icon={Euro} tone="outdoor" label="Спестено от солар" value={euro(report.cost.solarSavings)}
         detail="приблизително: (консумация − внос) × цена" />
       <Tile icon={Flame} tone="heating" label="Бойлер от излишък" value={total.surplusHours != null ? `${decimal(total.surplusHours)} ч` : '—'}

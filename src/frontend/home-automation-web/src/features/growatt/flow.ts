@@ -2,6 +2,7 @@
 // fetches, stores or estimates readings.
 import type { Device, Metric, Reading } from '../../shared/types'
 import { deviceAvailability } from '../Devices'
+import { solarSharePercent } from '../../shared/energyShares'
 
 export const inverters = (devices: Device[]) => devices.filter(device => device.kind === 'inverter')
 
@@ -52,13 +53,10 @@ export function dailyTotal(devices: Device[], metric: Metric): DailyTotal {
 }
 
 /**
- * Solar share of consumption: today's PV energy divided by today's inverter output energy, capped at 100 %. PV that charged the
- * battery and was used later is not attributed; the value is an indication, not an energy balance.
+ * „Дял на солара“: today's PV energy divided by today's inverter output energy, capped at 100 % — the shared definition in
+ * shared/energyShares (the report uses the same one).
  */
-export function solarShare(pv: number | null, consumption: number | null) {
-  if (pv === null || consumption === null || consumption <= 0) return null
-  return Math.min(100, Math.max(0, pv / consumption * 100))
-}
+export const solarShare = (pv: number | null, consumption: number | null) => solarSharePercent(pv, consumption)
 
 export type DataStatus = { tone: 'good' | 'warn' | 'bad'; label: 'receiving' | 'stale' | 'none'; at: string | null }
 

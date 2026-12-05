@@ -17,11 +17,20 @@ public sealed record EnergyAmount(double? Kwh, string Source, double? Coverage =
 /// <param name="Provider">ewelink or daikin.</param>
 public sealed record EnergyDeviceDay(long DeviceId, string Name, string Provider, EnergyAmount Energy);
 
-/// <param name="SolarShare">Share of consumption not covered by grid import, approximate (0..1).</param>
+/// <param name="SolarShare">„Дял на солара“: PV produced ÷ consumption, at most 1 (<see cref="EnergyReportMath.SolarShare"/>).</param>
 /// <param name="SurplusHours">Hours with the solar surplus rule's power-on change applied, and its estimated energy.</param>
+/// <param name="GridIndependence">„Без внос от мрежата“: (consumption − grid import) ÷ consumption (<see cref="EnergyReportMath.GridIndependence"/>).</param>
+/// <param name="Checks">Daily counters that disagree with the integrated power of the same inverter (suspicious provider values).</param>
 public sealed record EnergyDay(DateOnly Date, DateTimeOffset Start, DateTimeOffset End, bool Closed, EnergyAmount Solar, EnergyAmount Consumption,
     EnergyAmount GridImport, EnergyAmount BatteryCharged, EnergyAmount BatteryDischarged, IReadOnlyList<EnergyDeviceDay> Devices, double? SolarShare,
-    double? SurplusHours, double? SurplusKwh, bool SurplusSimulated, DateTimeOffset ComputedAt);
+    double? SurplusHours, double? SurplusKwh, bool SurplusSimulated, DateTimeOffset ComputedAt, double? GridIndependence = null,
+    IReadOnlyList<EnergyCheck>? Checks = null);
+
+/// <summary>
+/// A Growatt daily counter that disagrees with the same inverter's integrated power: for example output energy 34.7 kWh while its
+/// output power integrates to ~17 kWh. The counter is shown as reported, marked suspicious.
+/// </summary>
+public sealed record EnergyCheck(DateOnly Date, long DeviceId, string Name, string Metric, double CounterKwh, double IntegratedKwh, double? Coverage);
 
 /// <summary>Cost of grid import and the approximate value of the consumption that solar covered, at the property's single tariff.</summary>
 public sealed record EnergyCost(decimal? PricePerKwh, string Currency, decimal? ImportCost, decimal? SolarSavings);
@@ -59,9 +68,34 @@ public static class EnergyReportMath
             estimated ? coverage : null, items.Any(item => item.Partial || item.Kwh is null));
     }
 
-    /// <summary>Approximate share of consumption covered by solar and the battery it charged: 1 − import / consumption, kept within 0..1.</summary>
-    public static double? SolarShare(EnergyAmount consumption, EnergyAmount import) =>
+    /// <summary>„Дял на солара“: PV produced ÷ consumption, kept within 0..1. The one definition for the report, summaries and pages.</summary>
+    public static double? SolarShare(EnergyAmount solar, EnergyAmount consumption) =>
+        consumption.Kwh is > 0 and var load && solar.Kwh is { } pv ? Math.Round(Math.Clamp(pv / load, 0, 1), 3) : null;
+
+    /// <summary>„Без внос от мрежата“: (consumption − grid import) ÷ consumption, kept within 0..1. Solar and the battery together.</summary>
+    public static double? GridIndependence(EnergyAmount consumption, EnergyAmount import) =>
         consumption.Kwh is > 0 and var load && import.Kwh is { } grid ? Math.Round(Math.Clamp(1 - grid / load, 0, 1), 3) : null;
+
+    /// <summary>Both shares recomputed from the day's amounts, so stored days written with an older definition read the same way.</summary>
+    public static EnergyDay WithShares(EnergyDay day) => day with
+    {
+        SolarShare = SolarShare(day.Solar, day.Consumption), GridIndependence = GridIndependence(day.Consumption, day.GridImport),
+    };
+
+    /// <summary>The ratio outside which a daily counter and the integrated power of the same inverter disagree.</summary>
+    public const double CheckRatio = 1.5;
+
+    /// <summary>
+    /// A daily counter is suspicious when the same inverter's power, integrated over at least half the day with at least 1 kWh, differs from
+    /// it by more than <see cref="CheckRatio"/> either way. Null when the comparison is not possible or the values agree.
+    /// </summary>
+    public static EnergyCheck? Check(DateOnly date, long device, string name, Metric metric, EnergyAmount counter, EnergyAmount integrated)
+    {
+        if (counter.Kwh is not { } reported || integrated.Kwh is not { } power || power < 1 || integrated.Coverage is < 0.5) return null;
+        var ratio = reported / power;
+        return ratio > CheckRatio || ratio < 1 / CheckRatio
+            ? new EnergyCheck(date, device, name, metric.ToString(), reported, power, integrated.Coverage) : null;
+    }
 
     public static EnergyCost Cost(EnergyDay day, decimal? price)
     {
@@ -80,21 +114,24 @@ public static class EnergyReportMath
         var consumption = Sum(days.Select(day => day.Consumption));
         var import = Sum(days.Select(day => day.GridImport));
         double? Add(Func<EnergyDay, double?> value) => days.Any(day => value(day) is not null) ? Math.Round(days.Sum(day => value(day) ?? 0), 3) : null;
+        var solar = Sum(days.Select(day => day.Solar));
         return new EnergyDay(from, days.Count == 0 ? now : days[0].Start, days.Count == 0 ? now : days[^1].End, days.All(day => day.Closed),
-            Sum(days.Select(day => day.Solar)), consumption, import, Sum(days.Select(day => day.BatteryCharged)), Sum(days.Select(day => day.BatteryDischarged)),
-            devices, SolarShare(consumption, import), Add(day => day.SurplusHours), Add(day => day.SurplusKwh), days.Any(day => day.SurplusSimulated), now);
+            solar, consumption, import, Sum(days.Select(day => day.BatteryCharged)), Sum(days.Select(day => day.BatteryDischarged)),
+            devices, SolarShare(solar, consumption), Add(day => day.SurplusHours), Add(day => day.SurplusKwh), days.Any(day => day.SurplusSimulated), now,
+            GridIndependence(consumption, import), days.SelectMany(day => day.Checks ?? []).ToArray());
     }
 
     private static string Kwh(EnergyAmount amount) => amount.Kwh is { } value
         ? $"{(amount.Source == "estimated" ? "~" : "")}{value.ToString("0.0", System.Globalization.CultureInfo.GetCultureInfo("bg-BG"))} kWh" : "—";
 
-    /// <summary>“Солар 18,4 kWh · консумация 12,1 kWh · внос ~1,2 kWh (0,30 €) · солар 90% · бойлер от излишък 2,5 ч”.</summary>
+    /// <summary>“Солар 18,4 kWh · консумация 12,1 kWh · внос ~1,2 kWh (0,30 €) · дял на солара 100% · без внос ~90% · бойлер от излишък 2,5 ч”.</summary>
     public static string Summary(EnergyDay day, EnergyCost cost)
     {
         var bg = System.Globalization.CultureInfo.GetCultureInfo("bg-BG");
         var parts = new List<string> { $"Солар {Kwh(day.Solar)}", $"консумация {Kwh(day.Consumption)}",
             $"внос {Kwh(day.GridImport)}{(cost.ImportCost is { } money ? $" ({money.ToString("0.00", bg)} €)" : "")}" };
-        if (day.SolarShare is { } share) parts.Add($"солар ~{Math.Round(share * 100):0}% от консумацията");
+        if (day.SolarShare is { } share) parts.Add($"дял на солара {Math.Round(share * 100):0}%");
+        if (day.GridIndependence is { } independence) parts.Add($"без внос ~{Math.Round(independence * 100):0}%");
         if (day.SurplusHours is > 0 and var hours)
             parts.Add($"бойлер от излишък {hours.ToString("0.0", bg)} ч{(day.SurplusSimulated ? " (симулация)" : "")}");
         return string.Join(" · ", parts);

@@ -20,8 +20,8 @@ public sealed class EnergyReportTests
     private static EnergyDay Day(DateOnly date, double? solar, double? load, double? import, string importSource = "estimated", double? surplus = null) =>
         new(date, Now, Now, true, new(solar, solar is null ? "none" : "measured", Partial: solar is null), new(load, load is null ? "none" : "measured"),
             new(import, import is null ? "none" : importSource, importSource == "estimated" ? 0.95 : null), EnergyAmount.None, EnergyAmount.None,
-            [new EnergyDeviceDay(7, "Boiler", "ewelink", new(2, "estimated", 0.5))], EnergyReportMath.SolarShare(new(load, "measured"), new(import, "estimated")),
-            surplus, surplus * 2, false, Now);
+            [new EnergyDeviceDay(7, "Boiler", "ewelink", new(2, "estimated", 0.5))], EnergyReportMath.SolarShare(new(solar, "measured"), new(load, "measured")),
+            surplus, surplus * 2, false, Now, EnergyReportMath.GridIndependence(new(load, "measured"), new(import, "estimated")));
 
     [Fact]
     public void SumsKeepMeasuredAndEstimatedApartAndMarkMissingPartsPartial()
@@ -31,9 +31,13 @@ public sealed class EnergyReportTests
         Assert.Equal(new EnergyAmount(1.5, "measured", null, true), EnergyReportMath.Sum([new(1.5, "measured"), EnergyAmount.None]));
         Assert.Equal(EnergyAmount.None, EnergyReportMath.Sum([]));
         Assert.True(EnergyReportMath.Sum([EnergyAmount.None with { Partial = true }]).Partial);
-        Assert.Equal(0.891, EnergyReportMath.SolarShare(new(11, "measured"), new(1.2, "estimated")));
-        Assert.Equal(0, EnergyReportMath.SolarShare(new(1, "measured"), new(3, "estimated")));
-        Assert.Null(EnergyReportMath.SolarShare(new(0, "measured"), new(0, "estimated")));
+        // „Дял на солара“ = PV ÷ consumption (at most 100%); „Без внос от мрежата“ = (consumption − import) ÷ consumption.
+        Assert.Equal(0.054, EnergyReportMath.SolarShare(new(1.89, "measured"), new(35, "measured")));
+        Assert.Equal(1, EnergyReportMath.SolarShare(new(17, "measured"), new(11, "measured")));
+        Assert.Null(EnergyReportMath.SolarShare(new(5, "measured"), new(0, "measured")));
+        Assert.Equal(0.891, EnergyReportMath.GridIndependence(new(11, "measured"), new(1.2, "estimated")));
+        Assert.Equal(0, EnergyReportMath.GridIndependence(new(1, "measured"), new(3, "estimated")));
+        Assert.Null(EnergyReportMath.GridIndependence(new(0, "measured"), new(0, "estimated")));
         Assert.Equal(new DateOnly(2026, 11, 30), EnergyReportMath.Monday(new DateOnly(2026, 12, 6)));
         Assert.Equal(new DateOnly(2026, 11, 30), EnergyReportMath.Monday(new DateOnly(2026, 11, 30)));
     }
@@ -44,7 +48,7 @@ public sealed class EnergyReportTests
         var day = Day(new DateOnly(2026, 11, 30), 17, 11, 1.2, surplus: 2.5);
         Assert.Equal(new EnergyCost(0.25m, "EUR", 0.30m, 2.45m), EnergyReportMath.Cost(day, 0.25m));
         Assert.Equal(new EnergyCost(null, "EUR", null, null), EnergyReportMath.Cost(day, null));
-        Assert.Equal("Солар 17,0 kWh · консумация 11,0 kWh · внос ~1,2 kWh (0,30 €) · солар ~89% от консумацията · бойлер от излишък 2,5 ч",
+        Assert.Equal("Солар 17,0 kWh · консумация 11,0 kWh · внос ~1,2 kWh (0,30 €) · дял на солара 100% · без внос ~89% · бойлер от излишък 2,5 ч",
             EnergyReportMath.Summary(day, EnergyReportMath.Cost(day, 0.25m)));
 
         var week = EnergyReportMath.Total([day, Day(new DateOnly(2026, 12, 1), 4, null, 0.5, surplus: 1)], new DateOnly(2026, 11, 30),
@@ -174,7 +178,8 @@ public sealed class EnergyReportTests
         Assert.Equal((4.0, "estimated"), (day.BatteryCharged.Kwh!.Value, day.BatteryCharged.Source));
         var boilerDay = Assert.Single(day.Devices);
         Assert.Equal(("ewelink:BOILER", 2.0, "estimated"), (boilerDay.Name, Math.Round(boilerDay.Energy.Kwh!.Value, 2), boilerDay.Energy.Source));
-        Assert.Equal(0.891, day.SolarShare);
+        Assert.Equal(1, day.SolarShare);
+        Assert.Equal(0.891, day.GridIndependence);
         Assert.Equal(new EnergyCost(0.25m, "EUR", 0.30m, 2.45m), report.Cost);
         Assert.True(report.CanEdit);
 
@@ -252,5 +257,23 @@ public sealed class EnergyReportTests
             if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(Variable)))
                 Skip = $"Set {Variable} for an empty disposable homeautomation_energy_report_test schema.";
         }
+    }
+
+    [Fact]
+    public void ACounterFarFromTheInvertersIntegratedPowerIsSuspicious()
+    {
+        var date = new DateOnly(2026, 12, 5);
+        var check = EnergyReportMath.Check(date, 2, "Slave", Metric.OutputEnergyToday, new(34.7, "measured"), new(17.4, "estimated", 0.9));
+        Assert.Equal(new EnergyCheck(date, 2, "Slave", "OutputEnergyToday", 34.7, 17.4, 0.9), check);
+        Assert.Null(EnergyReportMath.Check(date, 1, "Master", Metric.OutputEnergyToday, new(17.6, "measured"), new(16.9, "estimated", 0.9)));
+        // Too little coverage or energy to judge.
+        Assert.Null(EnergyReportMath.Check(date, 2, "Slave", Metric.OutputEnergyToday, new(34.7, "measured"), new(10, "estimated", 0.3)));
+        Assert.Null(EnergyReportMath.Check(date, 2, "Slave", Metric.OutputEnergyToday, new(3, "measured"), new(0.5, "estimated", 1)));
+        Assert.NotNull(EnergyReportMath.Check(date, 2, "Slave", Metric.OutputEnergyToday, new(5, "measured"), new(12, "estimated", 1)));
+
+        // A stored day written with the older share definition reads with both current shares.
+        var old = Day(date, 1.89, 35, 24) with { SolarShare = 0.314, GridIndependence = null };
+        var read = EnergyReportMath.WithShares(old);
+        Assert.Equal((0.054, 0.314), (read.SolarShare, read.GridIndependence));
     }
 }

@@ -16,7 +16,7 @@ const day = (date: string, patch: Partial<EnergyDay> = {}): EnergyDay => ({
   batteryDischarged: { kwh: 3.5, source: 'measured', partial: false },
   devices: [{ deviceId: 7, name: 'Boiler', provider: 'ewelink', energy: { kwh: 2, source: 'estimated', coverage: 0.5, partial: true } },
     { deviceId: 9, name: 'Heatpump', provider: 'daikin', energy: { kwh: 6.4, source: 'measured', partial: false } }],
-  solarShare: 0.891, surplusHours: 2.5, surplusKwh: 5, surplusSimulated: true, computedAt: '2026-11-30T22:12:00Z', ...patch,
+  solarShare: 1, gridIndependence: 0.891, surplusHours: 2.5, surplusKwh: 5, surplusSimulated: true, computedAt: '2026-11-30T22:12:00Z', ...patch,
 })
 
 const report = (patch: Partial<EnergyReport> = {}): EnergyReport => ({
@@ -49,7 +49,13 @@ it('shows the day totals with estimate marks, cost, the solar share, the surplus
   expect(grid).toHaveTextContent('~1,2 kWh')
   expect(grid).toHaveTextContent('Цена 0,30 €')
   expect(grid).toHaveTextContent('оценка · 98%')
-  expect(screen.getByRole('region', { name: 'Дял на солара' })).toHaveTextContent('~89%')
+  const share = screen.getByRole('region', { name: 'Дял на солара' })
+  expect(share).toHaveTextContent('100%')
+  expect(within(share).getByLabelText('Произведено от солар ÷ консумация, най-много 100 %')).toBeInTheDocument()
+  const independence = screen.getByRole('region', { name: 'Без внос от мрежата' })
+  expect(independence).toHaveTextContent('~89%')
+  expect(within(independence).getByLabelText('(консумация − внос от мрежата) ÷ консумация')).toBeInTheDocument()
+  expect(screen.getByRole('region', { name: 'Консумация' })).not.toHaveTextContent('съмнително')
   expect(screen.getByRole('region', { name: 'Спестено от солар' })).toHaveTextContent('2,45 €')
   expect(screen.getByRole('region', { name: 'Бойлер от излишък' })).toHaveTextContent('2,5 ч~5,0 kWh (мощност × време) · симулация')
   const devices = screen.getByRole('region', { name: 'По устройства' })
@@ -103,4 +109,14 @@ it('hides the settings from viewers, explains a missing migration, and links sum
     .toBe('/properties/1/report?date=2026-11-30&notification=5')
   expect(notificationLink({ id: 5, propertyId: 1, incidentId: 8 }, true)).toBe('/properties/1/alerts?incident=8&notification=5')
   expect(localToday('Europe/Sofia', new Date('2026-11-30T22:30:00Z'))).toBe('2026-12-01')
+})
+
+it('marks a Growatt output counter that disagrees with the inverter power as suspicious, with both values in the tooltip', async () => {
+  const suspicious = day('2026-12-05', { consumption: { kwh: 52.3, source: 'measured', partial: false },
+    checks: [{ date: '2026-12-05', deviceId: 2, name: 'Slave', metric: 'OutputEnergyToday', counterKwh: 34.7, integratedKwh: 17.4, coverage: 0.9 }] })
+  vi.spyOn(energyReportApi, 'report').mockResolvedValue(report({ from: '2026-12-05', to: '2026-12-05', days: [suspicious], totals: suspicious }))
+  show('/properties/1/report?date=2026-12-05')
+  const load = await screen.findByRole('region', { name: 'Консумация' })
+  const chip = within(load).getByText('съмнително')
+  expect(chip.getAttribute('title')).toContain('Slave 05.12.2026: Growatt отчита 34,7 kWh, а мощността му дава ~17,4 kWh')
 })

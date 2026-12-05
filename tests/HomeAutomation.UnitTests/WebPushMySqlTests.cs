@@ -107,7 +107,7 @@ public sealed class WebPushMySqlTests : IDisposable
         var channel = new WebPushChannel(database, delivery);
         var dispatcher = new NotificationDispatcher(database, [channel], new NoLive(), clock, new AlertOptions(), migrations);
         var today = new EnergyDay(new DateOnly(2026, 12, 4), Noon, Noon, true, new(17, "measured"), new(11, "measured"), new(1.2, "estimated", 0.98),
-            EnergyAmount.None, EnergyAmount.None, [], 0.891, 2.5, 5, false, Noon);
+            EnergyAmount.None, EnergyAmount.None, [], 1, 2.5, 5, false, Noon, 0.891);
         var summary = EnergyReportMath.Summary(today, EnergyReportMath.Cost(today, 0.25m));
         async Task<long> Notify(AlertSeverity severity, string category, string? correlation = null, string? link = null, NotificationKind kind = NotificationKind.Activated,
             string title = "Title", string? body = null)
@@ -136,7 +136,7 @@ public sealed class WebPushMySqlTests : IDisposable
         var message = Assert.Single(sender.Messages);
         Assert.Equal(("Енергиен отчет за 04.12.2026", $"/properties/{property}/report?date=2026-12-04&notification={report}", "normal"),
             (message.Message.Title, message.Message.Url, message.Message.Urgency));
-        Assert.Equal("Солар 17,0 kWh · консумация 11,0 kWh · внос ~1,2 kWh (0,30 €) · солар ~89% от консумацията · бойлер от излишък 2,5 ч",
+        Assert.Equal("Солар 17,0 kWh · консумация 11,0 kWh · внос ~1,2 kWh (0,30 €) · дял на солара 100% · без внос ~89% · бойлер от излишък 2,5 ч",
             message.Message.Body);
         Assert.Equal(("suppressed", "filtered"), await Delivery(await Notify(AlertSeverity.Info, NotificationCategories.Incident, "rule:1")));
         var warning = await Notify(AlertSeverity.Warning, NotificationCategories.Incident, "grid.outage");

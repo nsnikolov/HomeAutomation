@@ -81,7 +81,7 @@ describe('Power-flow view', () => {
       expect(today.getByText(label).querySelector('svg')).toHaveAttribute('width', '16')
     }
     const shareHelp = today.getByRole('img', { name: 'Как се изчислява делът на солара' })
-    expect(shareHelp).toHaveAccessibleDescription('от консумацията (PV ÷ изход, най-много 100 %)')
+    expect(shareHelp).toHaveAccessibleDescription('Произведено от солар ÷ консумация, най-много 100 %')
     expect(today.getByText('от консумацията', { selector: 'small' })).toBeInTheDocument()
     const master = within(screen.getByRole('region', { name: 'Growatt master' }))
     expect(master.getByText('Онлайн')).toBeInTheDocument()

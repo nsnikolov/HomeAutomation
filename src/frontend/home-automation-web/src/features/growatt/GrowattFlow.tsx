@@ -10,6 +10,7 @@ import { pvStatus } from '../GrowattPanel'
 import { Glyph, type GlyphProps } from '../TileIcon'
 import { batteryFlow, cloudOffline, dailyTotal, dataStatus, inverters, readingOf, solarShare } from './flow'
 import { Battery, GridTower, House, InverterBox, SolarPanel } from './illustrations'
+import { solarShareFormula, solarShareLabel } from '../../shared/energyShares'
 
 type Tone = 'solar' | 'grid' | 'battery' | 'home'
 type Direction = 'forward' | 'reverse' | null
@@ -160,14 +161,14 @@ function TodayRow({ devices }: { devices: Device[] }) {
       {([['Произведено от солар', kWh(pv.total), parts(pv), pv.partial, Sun, 'solar'],
         ['Консумация', kWh(consumption.total), parts(consumption), consumption.partial, PlugZap, 'home'],
         ['Разредено от батерия', kWh(discharged.total), parts(discharged), discharged.partial, BatteryOutIcon, 'battery'],
-        ['Дял на солара', share === null ? '—' : `${decimal.format(share)} %`, 'от консумацията', false, ChartPie, 'solar']] as const)
+        [solarShareLabel, share === null ? '—' : `${decimal.format(share)} %`, 'от консумацията', false, ChartPie, 'solar']] as const)
         .map(([label, value, detail, partial, Icon, tone]) => <Card key={label} className="flow-today-card">
           <span className="flow-card-label"><Icon className={`flow-card-icon flow-icon-${tone}`} size={16} aria-hidden />{label}</span>
           <strong>{value}{partial ? ' (частично)' : ''}</strong>
           <small>{detail}{Icon === ChartPie && <span className="flow-share-help">
             <span tabIndex={0} className="flow-share-help-trigger" aria-label="Как се изчислява делът на солара"
               aria-describedby={shareTooltip} role="img"><Info size={14} aria-hidden /></span>
-            <span className="flow-share-tooltip" id={shareTooltip} role="tooltip">от консумацията (PV ÷ изход, най-много 100 %)</span>
+            <span className="flow-share-tooltip" id={shareTooltip} role="tooltip">{solarShareFormula}</span>
           </span>}</small>
         </Card>)}
     </div>

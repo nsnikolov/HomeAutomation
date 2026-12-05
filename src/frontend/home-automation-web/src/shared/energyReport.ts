@@ -5,6 +5,13 @@ export type EnergyDay = {
   date: string; start: string; end: string; closed: boolean; solar: EnergyAmount; consumption: EnergyAmount; gridImport: EnergyAmount
   batteryCharged: EnergyAmount; batteryDischarged: EnergyAmount; devices: EnergyDeviceDay[]; solarShare: number | null
   surplusHours: number | null; surplusKwh: number | null; surplusSimulated: boolean; computedAt: string
+  /** „Без внос от мрежата“ (0..1); `solarShare` is „Дял на солара“ = PV ÷ consumption. */
+  gridIndependence?: number | null
+  /** Daily counters far from the same inverter's integrated power: shown as reported, marked suspicious. */
+  checks?: EnergyCheck[] | null
+}
+export type EnergyCheck = {
+  date: string; deviceId: number; name: string; metric: string; counterKwh: number; integratedKwh: number; coverage: number | null
 }
 export type EnergyReportSettings = {
   gridPricePerKwh: number | null; dailyEnabled: boolean; dailyTime: string; weeklyEnabled: boolean; weeklyDay: number; weeklyTime: string
