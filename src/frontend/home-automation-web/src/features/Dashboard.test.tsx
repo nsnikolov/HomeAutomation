@@ -155,11 +155,11 @@ describe('configurable dashboard', () => {
       { ...groups[0].widgets[0], navigationSource: null, values: [{ id: 'p', sourceKey: source.key, label: null },
         { id: 't', sourceKey: tuya.key, label: null }] }] }] }
     const first = page(snapshot)
-    const toggle = within(await screen.findByRole('group', { name: 'Dashboard display mode' }))
-    expect(toggle.getByRole('button', { name: 'Compact' })).toHaveAttribute('aria-pressed', 'true')
+    const toggle = within(await screen.findByRole('group', { name: 'Изглед на таблото' }))
+    expect(toggle.getByRole('button', { name: 'Компактно' })).toHaveAttribute('aria-pressed', 'true')
     expect(document.querySelector('.dash-grid')).toHaveAttribute('data-mode', 'compact')
     expect(document.querySelector('.dash-tile-detail')).toBeNull()
-    fireEvent.click(toggle.getByRole('button', { name: 'Detailed' }))
+    fireEvent.click(toggle.getByRole('button', { name: 'Подробно' }))
     expect(localStorage.getItem(dashboardViewKey)).toBe('detailed')
     const [power, thermometer] = tiles()
     expect(power.querySelector('.dash-tile-detail')).toHaveTextContent('eWeLink · Heater · 09:55')
@@ -171,7 +171,7 @@ describe('configurable dashboard', () => {
     expect(thermometer.querySelector('.dash-tile-value')!.getAttribute('title')).not.toMatch(/2026-11-24T|UTC|\+02:00|GMT/)
     first.view.unmount()
     page(snapshot)
-    expect(within(await screen.findByRole('group', { name: 'Dashboard display mode' })).getByRole('button', { name: 'Detailed' }))
+    expect(within(await screen.findByRole('group', { name: 'Изглед на таблото' })).getByRole('button', { name: 'Подробно' }))
       .toHaveAttribute('aria-pressed', 'true')
     expect(first.load).toHaveBeenCalled()
   })

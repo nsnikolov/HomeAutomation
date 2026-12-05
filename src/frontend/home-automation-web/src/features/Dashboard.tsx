@@ -5,13 +5,12 @@ import { api, ApiError } from '../shared/api'
 import { PageHeader } from '../shared/PageHeader'
 import type { DashboardSource, Property } from '../shared/types'
 import { Button, Card } from '../shared/ui'
-import { useStoredChoice, ViewToggle } from '../shared/ViewToggle'
+import { cardViewOptions, useStoredChoice, ViewToggle } from '../shared/ViewToggle'
 import { DashboardEditor, dashboardKey } from './DashboardEditor'
 import { DashboardGroups, useDashboardTime, type DashboardMode } from './DashboardWidgets'
 
 const emptySources: DashboardSource[] = []
 export const dashboardViewKey = 'homeautomation:dashboard-view'
-const modes = [['compact', 'Compact'], ['detailed', 'Detailed']] as const
 
 type DashboardProps = { property: Property; live: boolean; email: string }
 
@@ -34,8 +33,8 @@ function PropertyDashboard({ property, live }: DashboardProps) {
   const hasGroups = snapshot?.groups.some(group => !group.hidden)
   return <>
     <PageHeader title="Dashboard" actions={hasGroups && !editing && <div className="monitor-header-actions">
-      <ViewToggle value={mode} onChange={setMode} options={modes} label="Dashboard display mode"
-        title="Detailed shows the source and time under each value." />
+      <ViewToggle value={mode} onChange={setMode} options={cardViewOptions} label="Изглед на таблото"
+        title="Подробно показва източника и часа под всяка стойност." />
       {snapshot?.canEdit && <Button variant="outline" onClick={() => setEditing(true)}>
         <Settings2 size={16} />Configure dashboard
       </Button>}

@@ -105,15 +105,15 @@ describe('DashboardTile sizes and freshness', () => {
     expect(element.querySelector('.dash-tile-detail')).toHaveTextContent('Growatt · Bedroom AC · 11:59')
   })
 
-  it('cuts a long label with an ellipsis and keeps the full label as its tooltip', () => {
+  it('wraps a long label to two lines, then cuts it with an ellipsis and keeps the full label as its tooltip', () => {
     const label = 'Living room temperature next to the north window above the radiator'
     const element = tile({ sourceKey: 'room', label })
     const shown = element.querySelector<HTMLElement>('.dash-tile-label')!
     expect(shown).toHaveAttribute('title', label)
     const css = readFileSync('src/styles.css', 'utf8')
     const rule = /\.dash-tile-label \{([^}]*)\}/.exec(css)![1]
-    expect(rule).toMatch(/white-space: nowrap/)
-    expect(rule).toMatch(/text-overflow: ellipsis/)
+    expect(rule).toMatch(/-webkit-line-clamp: 2/)
+    expect(rule).toMatch(/white-space: normal/)
     expect(rule).toMatch(/overflow: hidden/)
     // Each size has a fixed height, so a long label never grows the tile.
     expect(/\.dash-tile \{[^}]*height: var\(--tile-h\)/.test(css)).toBe(true)
