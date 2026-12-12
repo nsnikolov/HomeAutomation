@@ -7,6 +7,7 @@
 .env
 .env.*
 !.env.example
+!.env.synology.example
 .vs/
 TestResults/
 *.pem
@@ -18,3 +19,5 @@ coverage/
 tools/lan-probe/*.txt
 lan-discovery-*.txt
 lan-probe*.txt
+# Synology deployment: image archives and database exports (contain the whole database)
+artifacts/

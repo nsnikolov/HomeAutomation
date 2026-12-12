@@ -107,6 +107,8 @@ Compose binds the app and MySQL to loopback. A one-shot service applies the embe
 
 Use `docker compose logs migrate app` to inspect startup and `docker compose down` to stop. MySQL initialization creates the database users on the first start of a volume. Changing the bootstrap password in `.env` does not reset an existing account. For a new viewer, set a different email and rerun `docker compose run --rm migrate`.
 
+For a permanent installation on a Synology NAS (prebuilt image, no simulator, no bootstrap, VPN-only access, database and key transfer from Windows, `deploy.ps1` updates with rollback), see [Synology deployment](docs/deployment/synology.md).
+
 ## Configurable monitoring dashboard
 
 Apply migrations through `013_dashboard_measurement_colors.sql` with the migration account using `dotnet run --project src/backend/HomeAutomation.Api -- --migrate`. For the dashboard layout upgrade, the migration account needs `ALTER` on `dashboard_widgets` and `dashboard_values` in addition to its existing grants. Existing widgets start at one grid column and two measurement columns, and existing values keep automatic colors. Each property has a shared layout. Its members can read it, and members with the `Operator`, `Admin`, or `Owner` property role can save it. A bootstrapped `Viewer` account stays read-only.

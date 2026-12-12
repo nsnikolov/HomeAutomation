@@ -499,6 +499,15 @@ if (app.Environment.IsDevelopment())
     app.UseWhen(context => context.Request.Host == localHttps, proxy => proxy.UseForwardedHeaders(forwarded));
 }
 
+// Optional trusted reverse proxy for container deployments (off by default; see docs/deployment/synology.md).
+if (ReverseProxySettings.Create(app.Configuration) is { } reverseProxy)
+{
+    app.UseForwardedHeaders(reverseProxy);
+    app.Logger.LogInformation(6120, "Reverse proxy headers accepted from {Proxies} known proxies and {Networks} known networks; public host {Host}.",
+        reverseProxy.KnownProxies.Count, reverseProxy.KnownIPNetworks.Count,
+        reverseProxy.AllowedHosts.Count > 0 ? reverseProxy.AllowedHosts[0] : "(from Host header)");
+}
+
 app.UseExceptionHandler();
 app.UseStaticFiles();
 app.UseWebSockets();

@@ -23,7 +23,7 @@ Use provider-hosted consent for eWeLink and portal linking plus server-side vaul
 
 | Component | Deployment behavior |
 | --- | --- |
-| Reverse proxy | Public TLS termination where required. Forward REST, OAuth callbacks and SignalR with WebSocket support. Serve the built SPA on the same origin via the proxy or API static assets. Route `/api` and the hub before the SPA fallback. |
+| Reverse proxy | Public TLS termination where required. The app accepts `X-Forwarded-*` only from `ReverseProxy:KnownProxies`/`KnownNetworks` when `ReverseProxy:Enabled` is true ([Synology deployment](../deployment/synology.md#reverse-proxy-settings)). Forward REST, OAuth callbacks and SignalR with WebSocket support. Serve the built SPA on the same origin via the proxy or API static assets. Route `/api` and the hub before the SPA fallback. |
 | Application | One continuously running .NET container with API and hosted services. Use a restart policy, non-root runtime, graceful termination window, and stop-first updates to avoid overlapping dispatchers. |
 | MySQL | MySQL 8.4 LTS on a private network and persistent storage, or a compatible managed MySQL 8.4 service for cloud. Use separate runtime, migration and backup credentials. Do not expose the DB port publicly. |
 | Migration job | Run once per release before application startup with DDL credentials. Refuse startup when the schema is incompatible. |

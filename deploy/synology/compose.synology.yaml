@@ -1,0 +1,122 @@
+# Home Automation on a Synology NAS (DSM 7, Container Manager -> Project).
+#
+# Copy this file to ${HA_BASE}/compose.yaml, next to .env (from .env.synology.example) and the mysql-init/ folder.
+# The image is built on Windows by build-image.ps1 and loaded on the NAS; nothing is built here.
+# See docs/deployment/synology.md for folders, owners, the first transfer and routine updates.
+#
+# Owners inside the containers (create the folders before the first start):
+#   ${HA_BASE}/mysql           MySQL data            mysql user, UID 999 / GID 999 (the image fixes ownership on first start)
+#   ${HA_BASE}/dataprotection  ASP.NET key ring      app user, UID 1654 / GID 1654, mode 700, read-write
+#   ${HA_BASE}/vault-keys      configuration vault   UID 1654 / GID 1654, folder 500, *.key 400, mounted read-only
+#   ${HA_BASE}/backups         database dumps        not mounted; backup-mysql.sh (root task or deploy user) writes, mode 700
+#   ${HA_BASE}/mysql-init      init script           readable by UID 999 (folder 755, file 644), mounted read-only
+#
+# MySQL is never published. The app listens on ${HA_APP_ADDRESS}:${HA_APP_PORT} (default 127.0.0.1:8080) for the
+# reverse proxy on the NAS (tailscale serve or DSM reverse proxy).
+
+name: homeautomation
+
+x-database: &database
+  Database__Host: db
+  Database__Port: "3306"
+  Database__Name: ${HA_DB_NAME:-homeautomation}
+
+x-runtime: &runtime
+  TZ: Europe/Sofia
+  ASPNETCORE_ENVIRONMENT: Production
+  DOTNET_gcServer: "0"
+
+services:
+  db:
+    image: mysql:8.4
+    container_name: homeautomation-db
+    environment:
+      TZ: Europe/Sofia
+      MYSQL_DATABASE: ${HA_DB_NAME:-homeautomation}
+      MYSQL_ROOT_PASSWORD: ${HA_DB_ROOT_PASSWORD:?set HA_DB_ROOT_PASSWORD in .env}
+      MYSQL_USER: ${HA_DB_MIGRATION_USER:-home_migrator}
+      MYSQL_PASSWORD: ${HA_DB_MIGRATION_PASSWORD:?set HA_DB_MIGRATION_PASSWORD in .env}
+      # Used once by mysql-init/01-accounts.sh (runtime and backup accounts) and by backup-mysql.sh.
+      HA_DB_RUNTIME_USER: ${HA_DB_RUNTIME_USER:-home_runtime}
+      HA_DB_RUNTIME_PASSWORD: ${HA_DB_RUNTIME_PASSWORD:?set HA_DB_RUNTIME_PASSWORD in .env}
+      HA_DB_BACKUP_USER: ${HA_DB_BACKUP_USER:-home_backup}
+      HA_DB_BACKUP_PASSWORD: ${HA_DB_BACKUP_PASSWORD:?set HA_DB_BACKUP_PASSWORD in .env}
+    volumes:
+      - ${HA_BASE:-/volume1/docker/homeautomation}/mysql:/var/lib/mysql
+      - ./mysql-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # mysqladmin ping succeeds once the server accepts TCP connections, without needing a password.
+      test: ["CMD-SHELL", "mysqladmin ping --protocol=TCP --host=127.0.0.1 --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+    restart: unless-stopped
+    stop_grace_period: 60s
+
+  migrate:
+    image: homeautomation:${HA_VERSION:?set HA_VERSION in .env}
+    container_name: homeautomation-migrate
+    command: ["--migrate"]
+    environment:
+      <<: [*runtime, *database]
+      Database__User: ${HA_DB_MIGRATION_USER:-home_migrator}
+      Database__Password: ${HA_DB_MIGRATION_PASSWORD:?set HA_DB_MIGRATION_PASSWORD in .env}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  app:
+    image: homeautomation:${HA_VERSION:?set HA_VERSION in .env}
+    container_name: homeautomation-app
+    environment:
+      <<: [*runtime, *database]
+      ASPNETCORE_HTTP_PORTS: "8080"
+      Database__User: ${HA_DB_RUNTIME_USER:-home_runtime}
+      Database__Password: ${HA_DB_RUNTIME_PASSWORD:?set HA_DB_RUNTIME_PASSWORD in .env}
+      # Host filtering runs before the forwarded headers: list the public name the proxy sends.
+      AllowedHosts: localhost;127.0.0.1;${HA_PUBLIC_HOST:-}
+      # A new, empty ring on the NAS: existing browser sessions end and everyone signs in once.
+      DataProtection__KeyDirectory: /app/keys
+      ConfigurationVault__KeyDirectory: /run/vault-keys
+      ConfigurationVault__ActiveKeyId: ${ConfigurationVault__ActiveKeyId:?set ConfigurationVault__ActiveKeyId in .env}
+      ConfigurationVault__AdministratorUserId: ${ConfigurationVault__AdministratorUserId:-}
+      ConfigurationVault__Providers__growatt__Source: Vault
+      ConfigurationVault__Providers__growatt__PropertyId: ${ConfigurationVault__Providers__growatt__PropertyId:-}
+      ConfigurationVault__Providers__daikin__Source: Vault
+      ConfigurationVault__Providers__ewelink__Source: Vault
+      ConfigurationVault__Providers__tuya__Source: Vault
+      # The LAN units are in Sturgel; the NAS cannot reach them (see the subnet note in the guide).
+      DaikinLocal__Enabled: "false"
+      Simulator__Enabled: "false"
+      ReverseProxy__Enabled: ${ReverseProxy__Enabled:-false}
+      ReverseProxy__KnownProxies: ${ReverseProxy__KnownProxies:-}
+      ReverseProxy__KnownNetworks: ${ReverseProxy__KnownNetworks:-}
+      ReverseProxy__PublicOrigin: ${ReverseProxy__PublicOrigin:-}
+    volumes:
+      - ${HA_BASE:-/volume1/docker/homeautomation}/dataprotection:/app/keys
+      - ${HA_BASE:-/volume1/docker/homeautomation}/vault-keys:/run/vault-keys:ro
+    ports:
+      - "${HA_APP_ADDRESS:-127.0.0.1}:${HA_APP_PORT:-8080}:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      # The aspnet image has no curl or wget; bash opens the TCP connection itself.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /health/live HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && head -n 1 <&3 | grep -q ' 200 '"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    restart: unless-stopped
+    stop_grace_period: 30s
+
+networks:
+  default:
+    name: homeautomation
+    ipam:
+      config:
+        # Fixed so ReverseProxy__KnownProxies can name the gateway the NAS proxy connects from.
+        - subnet: ${HA_NETWORK_SUBNET:-172.30.80.0/24}
+          gateway: ${HA_NETWORK_GATEWAY:-172.30.80.1}
