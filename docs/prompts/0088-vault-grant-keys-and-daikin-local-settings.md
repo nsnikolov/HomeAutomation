@@ -68,7 +68,7 @@ Date: 2026-12-12
 
 ## Execution summary
 
-2026-12-12, Claude Code. The code, tests and documentation are done. The ИЗПЪЛНЕНИЕ steps on the live installation have **not** run: they wait for explicit approval. No migration was needed.
+2026-12-12, Claude Code. The code, tests and documentation are done. The ИЗПЪЛНЕНИЕ steps ran on 2026-12-12 with approval (see the result file): backup, daikin-local import (1 property, 2 units), Daikin and eWeLink grants re-encrypted (1 each, repeated dry runs 0), new backend started with all four providers `Valid`. No migration was needed.
 
 - **Grants:** `ProviderGrantVault` (vault format `HAG` v1), with `DaikinSecrets` and `EwelinkVault` reading both formats and writing the vault format with the `Vault` source. `DaikinOptions.VaultGrants` makes `Daikin:TokenKey` optional. Fail-closed startup diagnostics name the command. `--reencrypt-provider-grants=daikin|ewelink [--dry-run]` lives in `ProviderGrantStore.cs`; `--rotate-configuration-keys` covers the grants.
 - **DaikinLocal:** `DaikinLocalProfiles` (validation, rights, revisions, audit, import), `DaikinLocalEffective` precedence, and `DaikinLocalWorker` applying profiles without a restart. Settings card **Daikin локално (LAN)**, routes `GET/PUT /api/v1/configuration/properties/{id}/daikin-local`, `--import-provider=daikin-local`. `appsettings.json` no longer sets `DaikinLocal:Enabled`, so the shipped default does not act as the emergency switch.

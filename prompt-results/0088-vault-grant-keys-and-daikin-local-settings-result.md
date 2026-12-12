@@ -3,7 +3,7 @@
 - **Дата и час:** 2026-12-12 02:40 (Europe/Sofia)
 - **Инструмент:** Claude Code
 - **Commit:** този commit (`Vault-key OAuth grants and DaikinLocal settings profiles`)
-- **Статус:** частично. Кодът, тестовете и документацията са завършени и commit-нати. Стъпките от ИЗПЪЛНЕНИЕ върху живата инсталация не са пускани и чакат изричното ти одобрение.
+- **Статус:** завършено. Кодът е в `5876622`. ИЗПЪЛНЕНИЕ е пуснато на 2026-12-12 (вижте раздела най-отдолу) и е записано в следващия commit на задачата.
 
 ## Какво е направено
 
@@ -126,3 +126,39 @@ dotnet run --project src/backend/HomeAutomation.Api -- --reencrypt-provider-gran
 3. Пусни старата версия.
 
 Старата версия не чете новия формат. Затова без restore Daikin и eWeLink трябва да се оторизират наново.
+
+## Изпълнение — 2026-12-12 10:33–10:40 (Europe/Sofia)
+
+С изрично одобрение, след commit `5876622`. Първият опит (02:45) спря, преди да промени каквото и да е: старият backend отказа спиране (Access is denied). Потребителят го спря чрез рестарт на лаптопа.
+
+| Стъпка | Резултат |
+| --- | --- |
+| 1. Миграции | Не са нужни. Командите сами проверяват 014–016 и минаха. |
+| 2. Backup | Backend-ът не работеше. Backup-ът на базата е създаден и проверен: `C:\Users\Lenovo\AppData\Local\HomeAutomation\Backups\homeautomation_20261212-103336_665185a5.sql.gz` (SHA-256 `73C084BD…AFCF11`). Ключовете са в `…\Backups\keys_20261212-103336_665185a5\`: `vault-keys` (1 файл), `DataProtection-Keys` (7 файла) и `user-secrets.json` (съдържа `Daikin:TokenKey` и старата конфигурация). Копията са сверени по hash, а папката е само за текущия потребител. Backup-ът не е криптиран (gzip). |
+| 3. daikin-local | Dry-run: имот 1, 2 уреда, would create. Реален: created, revision 1. Повторен dry-run: unchanged. |
+| 4. Daikin | Dry-run: 1 grant, 1 в стария формат. Реален: 1 конвертиран. Повторен dry-run: 0 в стария формат, 1 вече в новия. |
+| 4. eWeLink | Dry-run: 1 / 1. Реален: 1 конвертиран. Повторен dry-run: 0 в стария формат, 1 вече в новия. |
+| 5. Старт | `restart-backend.ps1`: слуша на 5080, `/health/ready` е 200 Healthy, stderr е празен. Event 6100: growatt (Property 1), daikin, ewelink и tuya са Vault и **Valid**. |
+
+В първите 4 минути:
+- **Growatt:** прочете двата инвертора.
+- **eWeLink:** WebSocket-ът се удостовери, а inventory-то върна 6 устройства. Токените и account key-ят се четат от новия формат.
+- **Daikin и Tuya:** нямаше предупреждение „poll deferred“. Тези worker-и логват само при неуспех.
+- **Локален Daikin:** чете профила (2 уреда, 60 s). И двата са „unavailable (timeout)“, което е очаквано извън мрежата в Стъргел.
+
+Нямаше команди към устройствата.
+
+**Излишни User Secrets (нищо не е махнато):**
+- `Daikin:TokenKey`;
+- старият Data Protection key ring (за токените);
+- `DaikinLocal:Enabled`, `DaikinLocal:PollSeconds`, `DaikinLocal:Devices:*`.
+
+Пази ги, докато пазиш backup-а отпреди конвертирането.
+
+**Rollback:**
+1. Спри backend-а.
+2. Възстанови `homeautomation_20261212-103336_665185a5.sql.gz` с акаунта за миграции.
+3. Върни `user-secrets.json` и DP ring-а от папката с ключовете (ако са променяни).
+4. Пусни старата версия (`git checkout de4ee74`, после `restart-backend.ps1`).
+
+Без restore старата версия не чете новите токени и Daikin и eWeLink трябва да се свържат наново.
