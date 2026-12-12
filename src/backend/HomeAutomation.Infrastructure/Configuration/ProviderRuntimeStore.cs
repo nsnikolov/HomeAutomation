@@ -174,7 +174,7 @@ public sealed partial class ProviderConfigurationStore
                 string.Join(", ", definition.Identifiers));
     }
 
-    private static async Task<bool> VerifyProviderBindingAsync(MySqlConnection db, MySqlTransaction tx, long? property,
+    private async Task<bool> VerifyProviderBindingAsync(MySqlConnection db, MySqlTransaction tx, long? property,
         object options, IDataProtectionProvider protection, CancellationToken ct, bool verifyGrant = true)
     {
         if (options is GrowattOptions growatt)
@@ -202,14 +202,20 @@ public sealed partial class ProviderConfigurationStore
             throw new ProviderConfigurationException("provider operator does not match the existing account owner");
         if (account.Envelope is null) return false;
         if (!verifyGrant) return true;
+        var vaultFormat = ProviderGrantVault.IsVaultEnvelope(account.Envelope);
         try
         {
-            if (options is DaikinOptions daikin) _ = new DaikinSecrets(daikin).Open(account.Owner, account.Envelope);
-            if (options is EwelinkOptions ewelink) _ = new EwelinkVault(protection).Open(account.Owner, ewelink.AppId!, account.Envelope);
+            if (options is DaikinOptions daikin) _ = new DaikinSecrets(daikin, grants).Open(account.Owner, account.Envelope);
+            if (options is EwelinkOptions ewelink) _ = new EwelinkVault(protection, grants).Open(account.Owner, ewelink.AppId!, account.Envelope);
         }
         catch (Exception error) when (error is CryptographicException or JsonException or EwelinkFailure)
         {
-            throw new ProviderConfigurationException("existing OAuth grant could not be opened with the configured grant keys");
+            // Fail closed with the reason: a previous-format grant needs its original key until it is re-encrypted.
+            throw new ProviderConfigurationException(vaultFormat
+                ? "existing OAuth grant could not be opened with the configuration vault key"
+                : options is DaikinOptions
+                    ? "existing OAuth grant uses the previous format and needs Daikin:TokenKey; run --reencrypt-provider-grants=daikin with that key first"
+                    : "existing OAuth grant uses the previous format and needs the original Data Protection key ring; run --reencrypt-provider-grants=ewelink with that key ring first");
         }
         return true;
     }

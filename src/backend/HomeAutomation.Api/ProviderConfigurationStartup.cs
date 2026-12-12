@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using HomeAutomation.Infrastructure.Configuration;
 using HomeAutomation.Infrastructure.Daikin;
+using HomeAutomation.Infrastructure.DaikinLocal;
 using HomeAutomation.Infrastructure.Ewelink;
 using HomeAutomation.Infrastructure.Growatt;
 using HomeAutomation.Infrastructure.Tuya;
@@ -87,6 +88,18 @@ internal sealed class ProviderConfigurationStartup
         return (true, PositiveNumber(id));
     }
 
+    /// <summary>The OAuth providers (Daikin, eWeLink) whose source is the vault: their new and refreshed grants are sealed with the vault key.</summary>
+    internal static IEnumerable<string> VaultGrantProviders(IConfiguration config)
+    {
+        foreach (var provider in new[] { "daikin", "ewelink" })
+        {
+            bool vault;
+            try { vault = Select(config, provider).Vault; }
+            catch (ProviderConfigurationException) { continue; }
+            if (vault) yield return provider;
+        }
+    }
+
     internal sealed record ImportCommand(string Provider, long? Property, bool DryRun, long? ReplaceRevision);
 
     public static bool IsImportArgument(string arg) => arg is "--import-provider" or "--provider-property" or "--replace-revision" or "--dry-run" ||
@@ -97,11 +110,15 @@ internal sealed class ProviderConfigurationStartup
     {
         var arguments = args.Where(IsImportArgument).ToArray();
         if (arguments.Length == 0) return null;
+        // --dry-run alone belongs to the grant re-encryption command when that command is given.
+        if (arguments.All(arg => arg == "--dry-run") && args.Any(IsGrantArgument)) return null;
         var provider = SingleValue("--import-provider");
-        if (provider is null || !Providers.Contains(provider, StringComparer.Ordinal))
-            throw new ProviderConfigurationException("use --import-provider= with growatt, daikin, ewelink or tuya");
+        if (provider is null || !Providers.Contains(provider, StringComparer.Ordinal) && provider != DaikinLocalProfiles.Provider)
+            throw new ProviderConfigurationException("use --import-provider= with growatt, daikin, ewelink, tuya or daikin-local");
         var property = SingleValue("--provider-property");
         var revision = SingleValue("--replace-revision");
+        if (provider == DaikinLocalProfiles.Provider && property is not null)
+            throw new ProviderConfigurationException("daikin-local takes each unit's property from its device; omit --provider-property");
         return new(provider, property is null ? null : PositiveNumber(property), arguments.Contains("--dry-run"),
             revision is null ? null : PositiveNumber(revision));
 
@@ -116,9 +133,56 @@ internal sealed class ProviderConfigurationStartup
         }
     }
 
+    internal sealed record GrantCommand(string Provider, bool DryRun);
+
+    public static bool IsGrantArgument(string arg) =>
+        arg == "--reencrypt-provider-grants" || arg.StartsWith("--reencrypt-provider-grants=", StringComparison.Ordinal);
+
+    /// <summary><c>--reencrypt-provider-grants=daikin|ewelink</c> with an optional <c>--dry-run</c>; null when not given.</summary>
+    public static GrantCommand? ParseGrantReencryption(string[] args)
+    {
+        var matches = args.Where(IsGrantArgument).ToArray();
+        if (matches.Length == 0) return null;
+        const string prefix = "--reencrypt-provider-grants=";
+        if (matches.Length != 1 || !matches[0].StartsWith(prefix, StringComparison.Ordinal) ||
+            matches[0][prefix.Length..] is not ("daikin" or "ewelink"))
+            throw new ProviderConfigurationException("use --reencrypt-provider-grants=daikin or --reencrypt-provider-grants=ewelink");
+        if (args.Any(arg => IsImportArgument(arg) && arg != "--dry-run"))
+            throw new ProviderConfigurationException("run the grant re-encryption by itself (only --dry-run may accompany it)");
+        return new(matches[0][prefix.Length..], args.Contains("--dry-run", StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// Loads the provider's options as the service does (vault profile or legacy configuration, with the previous key material from
+    /// configuration), then re-encrypts its saved grant with the vault key. Logs counts only.
+    /// </summary>
+    public async Task<bool> ReencryptGrantsAsync(WebApplication app, GrantCommand command)
+    {
+        if (!await LoadAsync(app, command.Provider)) return false;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        try
+        {
+            var result = await app.Services.GetRequiredService<ProviderConfigurationStore>().ReencryptGrantAsync(command.Provider,
+                app.Services.GetRequiredService<DaikinOptions>(), app.Services.GetRequiredService<EwelinkOptions>(),
+                app.Services.GetRequiredService<IDataProtectionProvider>(), command.DryRun, timeout.Token);
+            app.Logger.LogInformation(new EventId(6110, "ProviderGrantReencryption"),
+                "Grant re-encryption {Provider} ({Mode}): {Grants} saved grant(s), {Pending} in the previous format, {Converted} converted, {AlreadyVault} already in the vault format.",
+                result.Provider, result.DryRun ? "dry run, nothing written" : "executed", result.Grants, result.Pending, result.Converted,
+                result.AlreadyVault);
+            return true;
+        }
+        catch (Exception error) when (IsConfigurationFailure(error))
+        {
+            LogFailure(app, command.Provider, error);
+            app.Logger.LogError("Grant re-encryption {Provider} failed; nothing was changed.", command.Provider);
+            return false;
+        }
+    }
+
     public static async Task<bool> ImportAsync(WebApplication app, ImportCommand command)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        if (command.Provider == DaikinLocalProfiles.Provider) return await ImportDaikinLocalAsync(app, command, timeout.Token);
         try
         {
             var result = await app.Services.GetRequiredService<ProviderConfigurationStore>().ImportLegacyProviderAsync(
@@ -131,6 +195,28 @@ internal sealed class ProviderConfigurationStartup
         catch (Exception error) when (IsConfigurationFailure(error))
         {
             LogFailure(app, command.Provider, error);
+            return false;
+        }
+    }
+
+    /// <summary>Imports <c>DaikinLocal</c> from the installation configuration into property profiles. Logs counts and states only.</summary>
+    private static async Task<bool> ImportDaikinLocalAsync(WebApplication app, ImportCommand command, CancellationToken ct)
+    {
+        try
+        {
+            var result = await app.Services.GetRequiredService<DaikinLocalProfiles>().ImportAsync(command.DryRun, command.ReplaceRevision, ct);
+            foreach (var property in result.Succeeded ? result.Properties : [])
+                app.Logger.LogInformation("daikin-local import (property {PropertyId}): {Status}, {Devices} unit(s), revision {Revision}.",
+                    property.PropertyId, property.Status, property.Devices, property.Revision);
+            if (result.Succeeded)
+                app.Logger.LogInformation("daikin-local import: {Status}. Properties: {Count}.", result.Status, result.Properties.Count);
+            else
+                app.Logger.LogError("daikin-local import failed: {Reason}. Nothing was written.", result.Status);
+            return result.Succeeded;
+        }
+        catch (Exception error) when (IsConfigurationFailure(error))
+        {
+            LogFailure(app, DaikinLocalProfiles.Provider, error);
             return false;
         }
     }

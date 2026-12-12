@@ -1,6 +1,6 @@
 import type { DaikinOutcome, DaikinState, DaikinWaterHistory, HeatPumpEnergyResolution, HeatPumpEnergyView, Device, DevicePageKey, DevicePreferences, EwelinkRelayOutcome, EwelinkState, GrowattState, Health, Metric, Point, Property, PropertyState, Room, SensorHistory, SensorPeriod, TuyaState } from './types'
 import type { DashboardGroup, DashboardSnapshot, DashboardSource } from './types'
-import type { ConfigurationView, ProviderConfigurationUpdate } from './types'
+import type { ConfigurationView, DaikinLocalSettings, DaikinLocalSettingsUpdate, ProviderConfigurationUpdate } from './types'
 import type {
   AssignDeviceRequest, DeviceAuditEntry, DeviceTransferImpact, LogicalBindingReview, LogicalDeviceInput, LogicalDeviceList, LogicalHistory,
   ManagedRoom, PhysicalDeviceList, PropertyDeletionImpact, PropertyManagementView, ReleasePreview, TransferableDevice,
@@ -29,11 +29,12 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   })
   if (!response.ok) {
     const dashboard = /^\/properties\/\d+\/dashboard$/.test(path)
-    const error: { status?: unknown; detail?: unknown } | null = dashboard ||
+    const local = path.endsWith('/daikin-local')
+    const error: { status?: unknown; detail?: unknown } | null = dashboard || local ||
       path.startsWith('/daikin/') || path.startsWith('/ewelink/') || path.startsWith('/tuya/')
       ? await response.json().catch(() => null) : null
     throw new ApiError(response.status, typeof error?.status === 'string' ? error.status : undefined,
-      dashboard && (response.status === 400 || response.status === 503) && typeof error?.detail === 'string'
+      (dashboard || local) && (response.status === 400 || response.status === 503) && typeof error?.detail === 'string'
         ? error.detail : undefined)
   }
   return response.status === 204 ? undefined as T : await response.json() as T
@@ -102,6 +103,10 @@ export const api = {
     request<ConfigurationView>(configurationPath(property), { signal }),
   saveConfiguration: (property: number | null, provider: string, update: ProviderConfigurationUpdate) =>
     putWithCsrf(`${configurationPath(property)}/${encodeURIComponent(provider)}`, update),
+  daikinLocal: (property: number, signal?: AbortSignal) =>
+    request<DaikinLocalSettings>(`${configurationPath(property)}/daikin-local`, { signal }),
+  saveDaikinLocal: (property: number, update: DaikinLocalSettingsUpdate) =>
+    putWithCsrf(`${configurationPath(property)}/daikin-local`, update),
   session: async (signal?: AbortSignal) => {
     try {
       return await request<{ email: string }>('/session', { signal })

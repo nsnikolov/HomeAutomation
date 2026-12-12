@@ -16,6 +16,8 @@ function show() {
   // Property and room management share the page; their own behaviour is covered in PropertyManagement.test.tsx.
   vi.spyOn(api, 'propertyManagement').mockResolvedValue({ canCreate: false, properties: [] })
   vi.spyOn(api, 'managedRooms').mockResolvedValue([])
+  // The local Daikin card has its own tests (DaikinLocalSettings.test.tsx); hidden here as before migration 016.
+  if (!vi.isMockFunction(api.daikinLocal)) vi.spyOn(api, 'daikinLocal').mockRejectedValue(new ApiError(404))
   render(<QueryClientProvider client={new QueryClient()}><MemoryRouter>
     <ConfigurationSettings property={property} /></MemoryRouter></QueryClientProvider>)
 }

@@ -78,7 +78,8 @@ public sealed class DaikinService
         services.AddSingleton<DaikinConfirmationSchedule>();
         services.AddHostedService<DaikinConfirmationWorker>();
         services.AddScoped<DaikinStore>();
-        services.AddScoped<DaikinSecrets>();
+        services.AddScoped(provider => new DaikinSecrets(provider.GetRequiredService<DaikinOptions>(),
+            provider.GetService<Configuration.ProviderGrantVault>()));
         services.AddScoped<HeatPumpEnergyStore>();
         services.AddHttpClient<DaikinClient>(http =>
         {
@@ -164,7 +165,7 @@ public sealed class DaikinService
             if (known.Any(row => row.PropertyId is not null) &&
                 !devices.Any(device => known.Any(row => row.PropertyId is not null && row.ExternalId == device.ExternalId)))
                 throw new DaikinFailure("inventoryMismatch");
-            await store.SaveTokensAsync(user, secrets.Seal(user, tokens), "syncing", ct);
+            await store.SaveTokensAsync(user, await secrets.SealAsync(user, tokens, ct), "syncing", ct);
             await PersistAsync(user, devices, ct);
         }
         catch (DaikinFailure error)
@@ -249,7 +250,7 @@ public sealed class DaikinService
             try { devices = await client.DiscoverAsync(tokens.AccessToken, ct); }
             catch (DaikinFailure error) when (!confirmationOnly && error.Status == "reauthorizationRequired")
             {
-                tokens = await TokensAsync(account with { Envelope = secrets.Seal(account.Owner, tokens) }, background, force: true, ct, manual);
+                tokens = await TokensAsync(account, background, force: true, ct, manual, known: tokens);
                 await ReserveAsync(background, ct, manual);
                 if (manual is not null) manual.Reads++;
                 devices = await client.DiscoverAsync(tokens.AccessToken, ct);
@@ -365,15 +366,15 @@ public sealed class DaikinService
     }
 
     private async Task<DaikinTokens> TokensAsync(DaikinAccount account, bool background, bool force, CancellationToken ct,
-        ManualCalls? manual = null)
+        ManualCalls? manual = null, DaikinTokens? known = null)
     {
-        var current = secrets.Open(account.Owner, account.Envelope!);
+        var current = known ?? secrets.Open(account.Owner, account.Envelope!);
         if (!force && !current.NeedsRefresh(clock.GetUtcNow())) return current;
         await ReserveAsync(background, ct, manual);
         if (manual is not null) manual.Refreshes++;
         var refreshed = await client.TokenAsync("refresh_token", current.RefreshToken, null, ct);
         // Persist a rotated refresh token before making any further provider calls.
-        await store.SaveTokensAsync(account.Owner, secrets.Seal(account.Owner, refreshed), account.Status, ct);
+        await store.SaveTokensAsync(account.Owner, await secrets.SealAsync(account.Owner, refreshed, ct), account.Status, ct);
         return refreshed;
     }
 

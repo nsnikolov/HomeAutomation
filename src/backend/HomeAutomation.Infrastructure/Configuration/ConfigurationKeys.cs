@@ -56,10 +56,14 @@ internal sealed class ConfigurationKeys(ConfigurationVaultOptions options)
         finally { CryptographicOperations.ZeroMemory(key); }
     }
 
-    public byte[] Open(long scope, string provider, string slot, CredentialEnvelope envelope)
+    public byte[] Open(long scope, string provider, string slot, CredentialEnvelope envelope) =>
+        Open(scope, provider, slot, envelope, MaximumSecretBytes);
+
+    /// <summary>Opens an envelope whose plaintext may be up to <paramref name="maximumBytes"/> (OAuth grants are larger than settings).</summary>
+    internal byte[] Open(long scope, string provider, string slot, CredentialEnvelope envelope, int maximumBytes)
     {
-        if (envelope is not { Version: 1, Nonce.Length: NonceSize, Tag.Length: TagSize,
-            Ciphertext.Length: > 0 and <= MaximumSecretBytes })
+        if (envelope is not { Version: 1, Nonce.Length: NonceSize, Tag.Length: TagSize } || envelope.Ciphertext.Length <= 0 ||
+            envelope.Ciphertext.Length > maximumBytes)
             throw new CryptographicException("Invalid credential envelope.");
         var key = Load(envelope.KeyId);
         var plaintext = new byte[envelope.Ciphertext.Length];

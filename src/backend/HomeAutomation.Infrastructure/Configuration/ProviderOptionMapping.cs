@@ -102,7 +102,7 @@ internal static class ProviderOptionMapping
                 },
                 "daikin" when saved.Settings.Deserialize<DaikinSettings>(Json) is { } o => new DaikinOptions
                 {
-                    ClientId = fields.GetValueOrDefault("clientId"), ClientSecret = snapshot.Secret, TokenKey = daikinGrantKey,
+                    ClientId = fields.GetValueOrDefault("clientId"), ClientSecret = snapshot.Secret, TokenKey = daikinGrantKey, VaultGrants = true,
                     RedirectUri = o.RedirectUri, OperatorEmail = o.OperatorEmail, PollMinutes = minutes, UsePkce = o.UsePkce,
                     EnableWrites = o.EnableWrites, DailyLimit = o.DailyLimit, ManualReserve = o.ManualReserve, FreshMinutes = o.FreshMinutes
                 },
@@ -157,8 +157,10 @@ internal static class ProviderOptionMapping
         {
             GrowattOptions o => [(nameof(o.ApiToken), o.ApiToken), (nameof(o.SiteKey), o.SiteKey), (nameof(o.MasterId), o.MasterId),
                 (nameof(o.SlaveId), o.SlaveId), (nameof(o.BatterySourceId), o.BatterySourceId), (nameof(o.TimeZone), o.TimeZone)],
+            // With the vault source the grant is sealed with the vault key; Daikin:TokenKey is needed only for a previous-format grant.
             DaikinOptions o => [(nameof(o.ClientId), o.ClientId), (nameof(o.ClientSecret), o.ClientSecret),
-                (nameof(o.RedirectUri), o.RedirectUri), (nameof(o.OperatorEmail), o.OperatorEmail), ("Daikin:TokenKey", o.TokenKey)],
+                (nameof(o.RedirectUri), o.RedirectUri), (nameof(o.OperatorEmail), o.OperatorEmail),
+                ("Daikin:TokenKey", o.VaultGrants ? "vault" : o.TokenKey)],
             EwelinkOptions o => [(nameof(o.AppId), o.AppId), (nameof(o.AppSecret), o.AppSecret),
                 (nameof(o.RedirectUri), o.RedirectUri), (nameof(o.OperatorEmail), o.OperatorEmail)],
             TuyaOptions o => [(nameof(o.AccessId), o.AccessId), (nameof(o.AccessSecret), o.AccessSecret), (nameof(o.UserId), o.UserId),
@@ -171,7 +173,8 @@ internal static class ProviderOptionMapping
         {
             GrowattOptions o when !o.HasCloudConfiguration() =>
                 "ApiToken, SiteKey, MasterId, SlaveId, BatterySourceId, TimeZone, PollSeconds, FreshnessSeconds, TimeoutSeconds",
-            DaikinOptions o when !o.IsConfigured => "RedirectUri, Daikin:TokenKey, PollMinutes, FreshMinutes, DailyLimit, ManualReserve",
+            DaikinOptions o when !o.IsConfigured => o.VaultGrants ? "RedirectUri, PollMinutes, FreshMinutes, DailyLimit, ManualReserve"
+                : "RedirectUri, Daikin:TokenKey, PollMinutes, FreshMinutes, DailyLimit, ManualReserve",
             EwelinkOptions o when !o.IsConfigured => "AppId, RedirectUri, PollMinutes",
             EwelinkOptions o when !o.ValidElectricalCollectionInterval => "ElectricalCollectionSeconds",
             TuyaOptions o when !o.IsConfigured || o.HistoryReadsPerPoll is < 0 or > 4 =>

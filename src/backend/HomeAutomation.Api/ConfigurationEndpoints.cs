@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 using HomeAutomation.Application;
 using HomeAutomation.Infrastructure.Configuration;
+using HomeAutomation.Infrastructure.DaikinLocal;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Mvc;
 using MySqlConnector;
@@ -23,6 +24,15 @@ internal static class ConfigurationEndpoints
         root.MapPut("/properties/{property:long:min(1)}/{provider}", (long property, string provider, HttpContext http,
             IProviderConfiguration store, IAntiforgery antiforgery, CancellationToken ct) =>
             SaveAsync(property, provider, http, store, antiforgery, app.Environment, ct)).WithMetadata(new RequestSizeLimitAttribute(32768));
+
+        // Local Daikin settings: an ordinary per-property profile (not secret), so it is readable by members and edited by Owner/Admin.
+        // The literal segment takes precedence over the {provider} route above.
+        root.MapGet("/properties/{property:long:min(1)}/daikin-local", async (long property, HttpContext http, DaikinLocalProfiles profiles,
+            CancellationToken ct) => await profiles.ReadAsync(property, MonitoringEndpoints.UserId(http.User), ct) is { } view
+                ? Results.Ok(view with { CanEdit = view.CanEdit && CanUseTransport(http, app.Environment) }) : Results.NotFound());
+        root.MapPut("/properties/{property:long:min(1)}/daikin-local", (long property, HttpContext http, DaikinLocalProfiles profiles,
+            IAntiforgery antiforgery, CancellationToken ct) => SaveDaikinLocalAsync(property, http, profiles, antiforgery, app.Environment, ct))
+            .WithMetadata(new RequestSizeLimitAttribute(16384));
 
         root.AddEndpointFilter(async (context, next) =>
         {
@@ -73,6 +83,29 @@ internal static class ConfigurationEndpoints
                 detail: "An administrator must convert the saved identifier before it can be edited."),
             ConfigurationSaveResult.Invalid => InvalidConfiguration(),
             _ => Unavailable()
+        };
+    }
+
+    private static async Task<IResult> SaveDaikinLocalAsync(long property, HttpContext http, DaikinLocalProfiles profiles,
+        IAntiforgery antiforgery, IHostEnvironment environment, CancellationToken ct)
+    {
+        if (!CanUseTransport(http, environment))
+            return Results.Problem(statusCode: StatusCodes.Status426UpgradeRequired, detail: "Open Settings over HTTPS.");
+        try { await antiforgery.ValidateRequestAsync(http); }
+        catch (AntiforgeryValidationException) { return Results.BadRequest(); }
+        if (!http.Request.HasJsonContentType()) return Results.StatusCode(StatusCodes.Status415UnsupportedMediaType);
+        DaikinLocalSettingsUpdate? update;
+        try { update = await http.Request.ReadFromJsonAsync<DaikinLocalSettingsUpdate>(ct); }
+        catch (JsonException) { return Results.Problem(statusCode: 400, detail: "Invalid local Daikin settings."); }
+        if (update is null) return Results.Problem(statusCode: 400, detail: "Invalid local Daikin settings.");
+        var result = await profiles.SaveAsync(property, MonitoringEndpoints.UserId(http.User), update, ct);
+        return result.Status switch
+        {
+            DaikinLocalSaveStatus.Saved => Results.NoContent(),
+            DaikinLocalSaveStatus.NotFound => Results.NotFound(),
+            DaikinLocalSaveStatus.Forbidden => Results.StatusCode(StatusCodes.Status403Forbidden),
+            DaikinLocalSaveStatus.Conflict => Results.Problem(statusCode: 409, detail: "These settings changed. Reload before saving again."),
+            _ => Results.Problem(statusCode: 400, detail: string.Join(" ", result.Problems)),
         };
     }
 

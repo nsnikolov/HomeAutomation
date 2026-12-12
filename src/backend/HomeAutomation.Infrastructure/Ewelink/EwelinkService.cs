@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using HomeAutomation.Application;
 using HomeAutomation.Domain;
+using HomeAutomation.Infrastructure.Configuration;
 using HomeAutomation.Infrastructure.MySql;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.DependencyInjection;
@@ -28,15 +29,40 @@ internal sealed class EwelinkGate : SemaphoreSlim
     public EwelinkGate() : base(1, 1) { }
 }
 
-internal sealed class EwelinkVault(IDataProtectionProvider provider)
+/// <summary>
+/// The eWeLink grant envelope (tokens and account key). Reads both formats: the vault format (<see cref="ProviderGrantVault"/>, after
+/// <c>--reencrypt-provider-grants=ewelink</c> or a refresh with the vault source) and the previous ASP.NET Core Data Protection payload,
+/// which needs the original key ring. New and refreshed grants use the vault format when eWeLink's configuration source is the vault.
+/// </summary>
+internal sealed class EwelinkVault(IDataProtectionProvider provider, ProviderGrantVault? grants = null)
 {
+    public const string Provider = "ewelink";
     private IDataProtector For(string owner, string appId) => provider.CreateProtector("HomeAutomation.Ewelink.Tokens.v1", owner, appId);
+
+    /// <summary>Seals in the previous Data Protection format.</summary>
     public byte[] Seal(string owner, string appId, EwelinkTokens tokens) =>
         For(owner, appId).Protect(JsonSerializer.SerializeToUtf8Bytes(tokens));
+
+    /// <summary>Seals in the vault format when eWeLink uses the vault source, otherwise in the previous format.</summary>
+    public async Task<byte[]> SealAsync(string owner, string appId, EwelinkTokens tokens, CancellationToken ct)
+    {
+        if (grants?.SealsInVault(Provider) != true) return Seal(owner, appId, tokens);
+        var data = JsonSerializer.SerializeToUtf8Bytes(tokens);
+        try { return await grants.SealAsync(Provider, owner, data, ct); }
+        finally { CryptographicOperations.ZeroMemory(data); }
+    }
+
     public EwelinkTokens Open(string owner, string appId, byte[] envelope)
     {
         try
         {
+            if (ProviderGrantVault.IsVaultEnvelope(envelope))
+            {
+                if (grants is null) throw new CryptographicException("The eWeLink grant is sealed with the configuration vault key.");
+                var plaintext = grants.Open(Provider, owner, envelope);
+                try { return JsonSerializer.Deserialize<EwelinkTokens>(plaintext) ?? throw new EwelinkFailure("reauthorizationRequired"); }
+                finally { CryptographicOperations.ZeroMemory(plaintext); }
+            }
             return JsonSerializer.Deserialize<EwelinkTokens>(For(owner, appId).Unprotect(envelope)) ??
                 throw new EwelinkFailure("reauthorizationRequired");
         }
@@ -44,6 +70,20 @@ internal sealed class EwelinkVault(IDataProtectionProvider provider)
         {
             throw new EwelinkFailure("reauthorizationRequired");
         }
+    }
+
+    /// <summary>The decrypted previous-format grant as the JSON the vault format seals, for re-encryption. Throws
+    /// <see cref="CryptographicException"/> when the key ring cannot open it. The caller clears the result.</summary>
+    internal byte[] OpenLegacyPlaintext(string owner, string appId, byte[] envelope)
+    {
+        var data = For(owner, appId).Unprotect(envelope);
+        try
+        {
+            var tokens = JsonSerializer.Deserialize<EwelinkTokens>(data) ?? throw new CryptographicException("Invalid eWeLink grant.");
+            return JsonSerializer.SerializeToUtf8Bytes(tokens);
+        }
+        catch (JsonException) { throw new CryptographicException("Invalid eWeLink grant."); }
+        finally { CryptographicOperations.ZeroMemory(data); }
     }
 }
 
@@ -80,7 +120,8 @@ public sealed partial class EwelinkService
     {
         services.AddSingleton<EwelinkGate>();
         services.AddSingleton<EwelinkPace>();
-        services.AddSingleton<EwelinkVault>();
+        services.AddSingleton(provider => new EwelinkVault(provider.GetRequiredService<IDataProtectionProvider>(),
+            provider.GetService<ProviderGrantVault>()));
         services.AddSingleton<EwelinkElectricalReporting>();
         services.AddSingleton<EwelinkCollectionStats>();
         services.AddScoped<IEwelinkStore, EwelinkStore>();
@@ -186,7 +227,7 @@ public sealed partial class EwelinkService
                 Utc(saved.NextSync) > clock.GetUtcNow()) throw new EwelinkFailure(saved.Status);
             ct.ThrowIfCancellationRequested();
             var tokens = await client.ExchangeAsync(code, region, CancellationToken.None);
-            await store.SaveTokensAsync(owner, vault.Seal(owner, options.AppId!, tokens), CancellationToken.None);
+            await store.SaveTokensAsync(owner, await vault.SealAsync(owner, options.AppId!, tokens, CancellationToken.None), CancellationToken.None);
             if (saved?.NextSync is null || Utc(saved.NextSync) <= clock.GetUtcNow())
                 await SyncAccountAsync(owner, tokens, ct);
         }
@@ -278,7 +319,7 @@ public sealed partial class EwelinkService
                 inventory = await client.DiscoverAsync(tokens, ct);
             }
             if (options.EnableWebSocket && inventory.AccountKey != tokens.AccountKey)
-                await store.SaveTokensAsync(owner, vault.Seal(owner, options.AppId!, tokens with { AccountKey = inventory.AccountKey }), ct);
+                await store.SaveTokensAsync(owner, await vault.SealAsync(owner, options.AppId!, tokens with { AccountKey = inventory.AccountKey }, ct), ct);
             var previous = (await store.DevicesAsync(owner, ct)).ToDictionary(row => row.ExternalId, StringComparer.Ordinal);
             foreach (var device in inventory.Devices)
             {
@@ -312,7 +353,7 @@ public sealed partial class EwelinkService
     {
         ct.ThrowIfCancellationRequested();
         var tokens = await client.RefreshAsync(current, CancellationToken.None);
-        await store.SaveTokensAsync(owner, vault.Seal(owner, options.AppId!, tokens), CancellationToken.None);
+        await store.SaveTokensAsync(owner, await vault.SealAsync(owner, options.AppId!, tokens, CancellationToken.None), CancellationToken.None);
         return tokens;
     }
 

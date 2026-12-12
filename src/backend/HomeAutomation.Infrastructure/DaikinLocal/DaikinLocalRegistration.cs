@@ -9,12 +9,19 @@ public static class DaikinLocalRegistration
     /// <summary>Options from <c>DaikinLocal</c> (off by default), the read-only client, the status registry and the poller.</summary>
     public static IServiceCollection AddDaikinLocal(this IServiceCollection services)
     {
+        services.AddSingleton(provider => DaikinLocalConfiguration.From(provider.GetRequiredService<IConfiguration>()));
+        // The effective settings, shared with the Daikin page and the readers; the worker applies the profiles or configuration to it.
         services.AddSingleton(provider =>
         {
-            try { return provider.GetRequiredService<IConfiguration>().GetSection("DaikinLocal").Get<DaikinLocalOptions>() ?? new DaikinLocalOptions(); }
-            catch (InvalidOperationException) { return new DaikinLocalOptions { PollSeconds = -1 }; }
+            var configuration = provider.GetRequiredService<DaikinLocalConfiguration>();
+            var effective = new DaikinLocalOptions();
+            if (!configuration.ExplicitlyDisabled)
+                effective.Apply(configuration.Configured.Enabled, configuration.Configured.PollSeconds, configuration.Configured.Devices);
+            return effective;
         });
         services.AddSingleton<DaikinLocalStatus>();
+        services.AddSingleton<DaikinLocalSignal>();
+        services.AddSingleton<DaikinLocalProfiles>();
         services.AddHttpClient<DaikinLocalClient>(DaikinLocalClient.Configure)
             .ConfigurePrimaryHttpMessageHandler(DaikinLocalClient.Handler)
             .RemoveAllLoggers();

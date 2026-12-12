@@ -347,19 +347,13 @@ public sealed class EwelinkCollectionTests
         var viewerOnly = new EwelinkElectricalReporting(clock);
         var tab = Guid.NewGuid();
         Assert.True(viewerOnly.View(Owner, 1, tab, true));
-        var viewed = new FixtureHost(viewerOnly, ["m1"], _ => null, viewed: true);
+        // The open page renews its viewing lease (every 10 s in the browser); here on every scan of the collector, in clock time, so the
+        // lease cannot expire however fast the test clock runs.
+        var viewed = new FixtureHost(viewerOnly, ["m1"], _ => null, viewed: true, onScan: () => viewerOnly.View(Owner, 1, tab, true));
         using var view = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var started = clock.GetUtcNow();
-        // The open page renews its viewing lease (every 10 s in the browser); here as often as the fast test clock needs.
-        using var leaving = new CancellationTokenSource();
-        var renewing = Task.Run(async () =>
-        {
-            while (!leaving.IsCancellationRequested) { viewerOnly.View(Owner, 1, tab, true); await Task.Delay(5); }
-        });
         var lost = await Assert.ThrowsAsync<EwelinkFailure>(() =>
             new EwelinkElectricalCollector(viewerOnly, new(clock), clock, NullLogger.Instance).RunAsync(Owner, viewed, null!, view.Token));
-        await leaving.CancelAsync();
-        await renewing;
         Assert.Equal("activationUnconfirmed", lost.Status);
         Assert.False(viewerOnly.IsStopped);
         Assert.Equal(EwelinkElectricalReporting.UnconfirmedLimit, viewed.Sent.Count);
@@ -411,8 +405,8 @@ public sealed class EwelinkCollectionTests
     private static EwelinkDevice Meter(string id) => new(id, "Fixture meter", "PSF-X67", "", false, Connectivity.Online,
         Now, true, false, Now, Uiid: 32);
 
-    private sealed class FixtureHost(EwelinkElectricalReporting state, string[] ids, Func<string, int?> reply, bool viewed = false)
-        : IEwelinkActivationHost
+    private sealed class FixtureHost(EwelinkElectricalReporting state, string[] ids, Func<string, int?> reply, bool viewed = false,
+        Action? onScan = null) : IEwelinkActivationHost
     {
         private readonly SemaphoreSlim sends = new(0);
         public string[] Ids => ids;
@@ -424,6 +418,7 @@ public sealed class EwelinkCollectionTests
         public Task<IReadOnlyList<EwelinkRow>> TargetsAsync(CancellationToken ct)
         {
             Interlocked.Increment(ref Scans);
+            onScan?.Invoke();
             return Task.FromResult<IReadOnlyList<EwelinkRow>>(ids.Where(id => state.IsDue(id, viewed))
                 .Select(id => new EwelinkRow("row-" + id, id, 1, null, "{}")).ToArray());
         }

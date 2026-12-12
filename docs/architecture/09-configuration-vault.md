@@ -76,8 +76,8 @@ For a future Synology Compose deployment, mount the protected host key directory
 - AES-256-GCM uses a 12-byte CSPRNG nonce and a 16-byte tag. Format version, key ID, scope, provider, and slot are authenticated as associated data. The committed nonce ledger enforces uniqueness per key ID, including after replacement or removal. Buffers for loaded keys and temporary UTF-8 plaintext are cleared when practical. ASP.NET and browser inputs can temporarily retain immutable strings in process memory.
 - Each update locks the scope/provider revision, validates the interval and allowed fields, then saves the profile and audit records in one transaction. Concurrent changes return a conflict. Responses show saved identifiers and only presence flags for secrets. Blank secret inputs preserve their values. The removal checkbox explicitly clears the staged secret. Audit rows contain only timestamp, actor, scope, provider, setting name and action.
 - Settings reads the latest committed revision on the next request. A provider uses a single options snapshot for the life of the process. Vault edits take effect on restart only for providers explicitly configured to use the vault.
-- Back up the database including the profiles, nonce history and audit rows. Separately back up all referenced external key files in encrypted storage with restricted access. Keep the referenced key versions for as long as any retained database snapshot requires them. Keep legacy Daikin and Data Protection material while legacy grants are needed. Test recovery in an isolated environment with networking disabled or mocked.
-- For rotation, finish pending identifier conversion first. Stop API instances, back up database and key files, add a new key under a new ID, and temporarily select the new active ID while retaining the old key files. Run `dotnet run --project src/backend/HomeAutomation.Api -- --rotate-configuration-keys` against the approved database. It authenticates the genuine secret envelopes, re-encrypts those using older IDs, and commits them and their audit rows together. The same command with the same active key is an authenticated integrity check and changes no already-current credentials. A failure rolls back the transaction. Restart all instances with the same active key once rotation succeeds.
+- Back up the database including the profiles, nonce history and audit rows. Separately back up all referenced external key files in encrypted storage with restricted access. Keep the referenced key versions for as long as any retained database snapshot requires them. Keep legacy Daikin and Data Protection material while legacy grants are needed, including in any retained snapshot taken before grant re-encryption. Test recovery in an isolated environment with networking disabled or mocked.
+- For rotation, finish pending identifier conversion first. Stop API instances, back up database and key files, add a new key under a new ID, and temporarily select the new active ID while retaining the old key files. Run `dotnet run --project src/backend/HomeAutomation.Api -- --rotate-configuration-keys` against the approved database. It authenticates the genuine secret envelopes and the vault-format OAuth grants, re-encrypts those using older IDs, and commits them and their audit rows together. Grants still in the previous format are left alone; convert them first. The same command with the same active key is an authenticated integrity check and changes no already-current credentials. A failure rolls back the transaction. Restart all instances with the same active key once rotation succeeds.
 - On recovery, restore the matched database and key material before starting Settings or running a rotation. If a snapshot may omit later nonce reservations, generate a new active ID and key and rotate during recovery before new writes. Missing or incorrect keys fail closed. Restore originals from secure backup or deliberately replace the affected credential through an authorized operational process. The app never generates a substitute key.
 
 ## Phase 6B provider cutover
@@ -97,7 +97,7 @@ Use the actual property ID or omit `--provider-property` for a global Growatt pr
 
 The import fills an empty or compatible profile, keeps identical encrypted values, and reports `unchanged` for a repeated identical import. If existing values differ, review the profile and rerun with `--replace-revision=<reported revision>` only when the replacement is intended. A stale revision fails. Encrypted identifiers must be converted separately before import. A new profile carries the existing cadence, identities, callbacks, feature flags, diagnostics, relay fallback map, quotas, freshness and aggregation settings as applicable to that provider. Genuine secrets use the existing vault envelope and nonce ledger. Legacy configuration is retained for rollback.
 
-The import checks the owner of an existing local OAuth account. The write operation and vault startup also check that saved grants can be decrypted locally by their existing mechanisms. Daikin still requires the existing external `Daikin:TokenKey`. eWeLink still uses the original ASP.NET Core Data Protection key ring. Neither is part of the imported profile. The imported identity is recorded so a later identifier edit cannot silently repoint an active client or project. An existing OAuth grant must be disconnected through its normal operator workflow before changing that linked identity. Successful local validation establishes configuration integrity and grant decryption. Live provider acceptance is a separate operational check.
+The import checks the owner of an existing local OAuth account. The write operation and vault startup also check that saved grants can be decrypted locally. A grant still in its previous format needs its original key material: Daikin's external `Daikin:TokenKey`, or eWeLink's original ASP.NET Core Data Protection key ring. Neither is part of the imported profile. After [grant re-encryption](#oauth-grants-under-the-vault-key) neither is needed. The imported identity is recorded so a later identifier edit cannot silently repoint an active client or project. An existing OAuth grant must be disconnected through its normal operator workflow before changing that linked identity. Successful local validation establishes configuration integrity and grant decryption. Live provider acceptance is a separate operational check.
 
 ### Activate and roll back
 
@@ -106,8 +106,55 @@ The import checks the owner of an existing local OAuth account. The write operat
 3. Restart a single API instance. A missing, unreadable, mismatched or invalid selected profile stops startup with a provider-specific diagnostic. Structured startup event 6100 shows source, scope and local validation status. Use the [read-only verification command](../../README.md#verify-provider-startup-on-windows) and confirm successful normal polling, assignments, measurements and write controls from the existing pages.
 4. To roll back, stop the API, reset that provider's source to `Legacy` or remove its selector, clear any Growatt `PropertyId` override and restart with the original legacy configuration and key material. Keep the current database. Both modes use the same encrypted OAuth grant rows, so restoring a pre-cutover database snapshot could lose a refreshed grant.
 
+## OAuth grants under the vault key
+
+Prompt 0088 removes the last external key material besides the database settings and the vault key directory. The Daikin ONECTA tokens and the eWeLink tokens with their account key stay in `daikin_account.token_envelope` and `ewelink_account.token_envelope`. They can now be sealed with the configuration vault key instead of `Daikin:TokenKey` or the Data Protection key ring. No migration and no grant change are needed.
+
+- **Format.** The envelope starts with `HAG`, version 1, the key ID, the 12-byte nonce, the 16-byte tag and the ciphertext. AES-256-GCM authenticates the version, key ID, provider and owner (`oauthGrant:<owner>`) as associated data. Every nonce is reserved in `configuration_nonces`. The previous formats (Daikin `0x01`, Data Protection `0x09`) cannot collide with it.
+- **Reading.** Both formats are read, so a partly converted installation keeps working. The running process needs the vault key for a vault-format grant, and the original key only for a previous-format one.
+- **Writing.** When a provider's source is `Vault`, new and refreshed grants are sealed in the vault format. With the `Legacy` source they keep the previous format.
+- **Startup.** With the vault source, `Daikin:TokenKey` is optional. When no previous-format grant remains, startup needs neither it nor the old key ring. A new, empty Data Protection key ring is fine: it only signs cookies and antiforgery tokens, so users sign in again. A previous-format grant whose key is missing fails closed. Event 6100 then reports `Invalid`, and the error line before it names `--reencrypt-provider-grants=<provider>` as the fix.
+- **Rotation.** `--rotate-configuration-keys` also re-seals vault-format grants that use an older key ID, with an audit row per grant (`oauthGrant`, `credentialRotated`, actor `system:key-rotation`).
+
+### Re-encrypt one provider
+
+Run the command under the same configuration as the API, with the previous key material still present, while the API is stopped. A running older version could refresh a token in the previous format during conversion, and it cannot read the new format.
+
+```powershell
+dotnet run --project src/backend/HomeAutomation.Api -- --reencrypt-provider-grants=daikin --dry-run
+dotnet run --project src/backend/HomeAutomation.Api -- --reencrypt-provider-grants=daikin
+dotnet run --project src/backend/HomeAutomation.Api -- --reencrypt-provider-grants=ewelink --dry-run
+dotnet run --project src/backend/HomeAutomation.Api -- --reencrypt-provider-grants=ewelink
+```
+
+- **Output.** Event 6110 reports counts only: grants, still in the previous format, converted and already in the vault format. A dry run only reads.
+- **Real run.** It opens the grant with the previous mechanism, seals it with the active vault key, checks the round trip, replaces the row only if it is unchanged, and writes the audit row (`oauthGrant`, `credentialRotated`, actor `system:grant-reencryption`), all in one transaction. Any error rolls everything back.
+- **Rerun.** A rerun authenticates the vault-format grant and reports 0 to convert.
+- **Errors.** A missing or wrong `Daikin:TokenKey`, a wrong key ring, a missing `Ewelink:AppId` or an unavailable vault key stops the run with a clear message and changes nothing.
+
+### Local Daikin profiles
+
+The local Daikin LAN settings (`Enabled`, `PollSeconds`, units `{ Host, DeviceId }`) are an ordinary per-property profile: provider `daikin-local` in `configuration_profiles`, settings in `operational_settings`, no credentials and no nonce. The `poll_seconds` column keeps 900 because of its cloud-cadence check. Settings → **Daikin локално (LAN)** edits it for Owner and Admin, and changes apply without a restart. `--import-provider=daikin-local [--dry-run] [--replace-revision=N]` copies `DaikinLocal:*` from the configuration into one profile per property of its devices. An explicit `DaikinLocal:Enabled=false` in the configuration overrides every profile. See [Daikin local LAN source](../integrations/daikin-local.md#configuration).
+
+### Order on a live installation and rollback
+
+Run this order to move a running Windows installation to a single external key. Each step needs explicit approval:
+
+1. **Migrations.** None are needed for this change. Check `schema_migrations` (014–016 must be present).
+2. **Backup.** Stop the API and take a full backup: the database, the vault key directory, a copy of the Data Protection key ring folder and of `Daikin:TokenKey`, all in protected storage. Record the location.
+3. **Local Daikin.** `--import-provider=daikin-local --dry-run`, then the real import.
+4. **Daikin grant.** `--reencrypt-provider-grants=daikin --dry-run` (expect 1 to convert), then the real run (1 converted).
+5. **eWeLink grant.** The same with `ewelink`. A repeated dry run of both must report 0 to convert.
+6. **Start.** Start the new version. Check that event 6100 shows all four providers loaded, and that the next poll reads normally.
+
+Stop at the first failure (backup, a dry-run conflict or unexpected count, an error, a failed start). For **rollback**, stop the API, restore the database backup taken in step 2 and the previous configuration and key material, and start the previous version. The previous version cannot read vault-format grants, so running it on a converted database means re-authorizing Daikin and eWeLink. Restoring the backup avoids that, but it loses any token refreshed after the backup. The providers then need a new sign-in only if their refresh token was rotated in the meantime.
+
+After a successful cutover, these become redundant (keep them until the backups that need them expire): `Daikin:TokenKey`, the old Data Protection key ring (only for grants; cookies get a new ring), and `DaikinLocal:Enabled`, `DaikinLocal:PollSeconds` and `DaikinLocal:Devices:*`. Keep `DaikinLocal:Enabled=false` only where it serves as the emergency switch.
+
 ## Verification
 
 Run the normal backend and frontend suites. The opt-in MySQL integration test expects `HOMEAUTOMATION_CONFIGURATION_TEST_MYSQL` and `HOMEAUTOMATION_CONFIGURATION_TEST_RUNTIME`. Use a disposable loopback MySQL instance on a non-default port, schema `homeautomation_configuration_test`, and runtime account `configuration_runtime` with only SELECT, INSERT and UPDATE. The fixture applies migrations as its local administrative account and uses synthetic credentials. Automated tests require no live provider access.
 
 The provider cutover fixture uses `HOMEAUTOMATION_PROVIDER_TEST_MYSQL` and `HOMEAUTOMATION_PROVIDER_TEST_RUNTIME` against a separate disposable schema named `homeautomation_provider_test` and runtime account `provider_runtime` with the same scoped permissions.
+
+The grant re-encryption fixture uses `HOMEAUTOMATION_GRANTS_TEST_MYSQL` on an empty disposable schema `homeautomation_grants_test`. The local Daikin profile fixture uses `HOMEAUTOMATION_DAIKIN_LOCAL_PROFILES_TEST_MYSQL` on a migrated schema `homeautomation_daikin_local_profiles_test`.

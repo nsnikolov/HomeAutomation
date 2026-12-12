@@ -60,13 +60,17 @@ public sealed class DaikinLocalPoller(DaikinLocalOptions options, DaikinLocalCli
     /// <summary>Polls every due device and returns the time until the next one is due.</summary>
     public async Task<TimeSpan> RunDueAsync(CancellationToken ct)
     {
-        foreach (var device in options.Devices)
+        var devices = options.Devices;
+        foreach (var device in devices)
         {
-            var current = status.Get(device.DeviceId) ?? new(device.DeviceId, device.Host!, DaikinLocalState.Waiting, clock.GetUtcNow());
+            var known = status.Get(device.DeviceId);
+            // A changed address starts over: the old state, back-off and reading belong to the previous address.
+            var current = known is not null && known.Host == device.Host ? known
+                : new(device.DeviceId, device.Host!, DaikinLocalState.Waiting, clock.GetUtcNow());
             if (current.NextAttemptAt > clock.GetUtcNow()) continue;
             status.Set(await PollAsync(current, ct));
         }
-        var next = status.All.Where(item => options.Devices.Any(device => device.DeviceId == item.DeviceId))
+        var next = status.All.Where(item => devices.Any(device => device.DeviceId == item.DeviceId))
             .Select(item => item.NextAttemptAt).DefaultIfEmpty(clock.GetUtcNow() + Poll).Min() - clock.GetUtcNow();
         return next < TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : next;
     }

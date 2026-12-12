@@ -36,6 +36,7 @@ public sealed partial class ProviderConfigurationStore(Database database, Migrat
         WHERE m.property_id=@property AND m.user_id=@actor
         """;
     private readonly ConfigurationKeys keys = new(options);
+    private readonly ProviderGrantVault grants = new(options, database);
     private static readonly UTF8Encoding StrictUtf8 = new(false, throwOnInvalidBytes: true);
 
     public async Task<ConfigurationView?> ReadAsync(long? property, string actor, CancellationToken ct)
@@ -171,6 +172,8 @@ public sealed partial class ProviderConfigurationStore(Database database, Migrat
         foreach (var row in rows)
         {
             var envelopes = ReadFields<CredentialEnvelope>(row.Credentials);
+            // Profiles without secrets (for example daikin-local) have nothing to rotate.
+            if (envelopes.Count == 0) continue;
             var definition = Providers.SingleOrDefault(provider => provider.Provider == row.Provider);
             // The Web Push signing key lives in the vault as an installation-wide profile without provider settings; it rotates like the others.
             var slot = definition?.SecretSlot ?? (row.Provider == WebPush.WebPushKeys.Provider && row.Scope == 0 ? WebPush.WebPushKeys.Slot : null);
@@ -196,6 +199,8 @@ public sealed partial class ProviderConfigurationStore(Database database, Migrat
             await WriteAuditAsync(db, tx, "system:key-rotation", row.Scope == 0 ? null : row.Scope, row.Provider, actions, ct);
             rotated += actions.Count;
         }
+        // OAuth grants sealed with the vault key rotate in the same transaction.
+        rotated += await RotateGrantsAsync(db, tx, ct);
         await tx.CommitAsync(ct);
         return rotated;
     }

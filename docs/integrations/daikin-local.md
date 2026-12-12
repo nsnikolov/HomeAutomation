@@ -53,14 +53,33 @@ A missing value is never stored as 0. All samples go to the **same internal devi
 
 ## Configuration
 
-These are ordinary settings, not secrets. The adapter is **off by default**: `DaikinLocal:Enabled = false` and `PollSeconds = 60` in `appsettings.json`. Turn it on only in User Secrets or deployment settings, never in shared configuration.
+These are ordinary settings, not secrets, and the adapter is **off by default**. Since [prompt 0088](../prompts/0088-vault-grant-keys-and-daikin-local-settings.md) they live in the database as a per-property profile (provider `daikin-local` in `configuration_profiles`, no credentials). The installation configuration is only the starting point and the emergency switch.
 
-| Setting | Default | Meaning |
+| Setting | Range | Meaning |
 | --- | --- | --- |
-| `DaikinLocal:Enabled` | `false` | Starts `DaikinLocalWorker`. |
-| `DaikinLocal:PollSeconds` | `60` | Between 15 and 900. |
-| `DaikinLocal:Devices:N:Host` | — | The unit's LAN address, for example `192.168.0.110`. |
-| `DaikinLocal:Devices:N:DeviceId` | — | The existing internal device: the number at the end of `/properties/1/devices/<id>` (Devices → open the device). |
+| Enabled | on / off | Reads the listed units. An enabled profile needs at least one unit. |
+| Interval | 15–900 s (default 60) | Between polls of each unit. |
+| Units | at most 16 | Each one is a current Daikin air conditioner of **this** property (chosen from its devices) and an RFC 1918 IPv4 literal such as `192.168.0.110`. A unit and an address appear once. |
+
+**Settings.** Settings → **Daikin локално (LAN)** is for Owner and Admin of the property, over HTTPS (Viewer and Operator see it read-only). It shows each unit's last local state.
+- **Saving.** A save is revision-checked, audited per setting (`configuration_audit`, provider `daikin-local`) and applies **without a restart**: the worker re-reads the profiles every 30 seconds, and a save wakes it at once.
+- **Routes.** `GET` and `PUT /api/v1/configuration/properties/{id}/daikin-local`. A member of another property gets 404, a Viewer or Operator 403, and a stale revision 409.
+
+**Precedence**, applied by the worker on every pass:
+
+1. `DaikinLocal:Enabled=false` set **explicitly** in User Secrets, the environment (`DaikinLocal__Enabled=false`) or a deployment file is the installation-wide emergency switch. It wins over every profile, for example on a server that cannot reach the units' LAN. `appsettings.json` deliberately does not set `Enabled`, so the shipped default is not an override.
+2. Otherwise, if any property has a profile, the enabled profiles are read together (all their units, the shortest interval). The installation configuration is then ignored.
+3. Otherwise `DaikinLocal:*` from the configuration applies, as in 0086 (Settings shows it marked as not yet imported).
+4. Without a profile or configuration, it stays off.
+
+**Import** the existing configuration once, while it is still in place. The command creates one profile per property of the listed devices. It reports *would create* in a dry run, then *created*, and *unchanged* on a rerun. A different existing profile needs `--replace-revision=<revision>`. Invalid settings, an unknown device or a unit of another property stop it without writing.
+
+```powershell
+dotnet run --project src/backend/HomeAutomation.Api -- --import-provider=daikin-local --dry-run
+dotnet run --project src/backend/HomeAutomation.Api -- --import-provider=daikin-local
+```
+
+After the import, `DaikinLocal:Enabled`, `DaikinLocal:PollSeconds` and `DaikinLocal:Devices:*` in User Secrets are redundant and may be removed later (they are not read while a profile exists). Keep `DaikinLocal:Enabled=false` only where it serves as the emergency switch.
 
 The link between an address and a device is explicit: there is no discovery and no matching by name. On every successful `basic_info`, the unit's `name` (URL-decoded, case and spacing ignored) must equal the device's ONECTA name or its custom display name. If it does not, for example because DHCP gave the address to another unit:
 
@@ -68,7 +87,9 @@ The link between an address and a device is explicit: there is no discovery and 
 - nothing is stored from that address until the names match again;
 - the card says the local address belongs to a unit with another name.
 
-A DeviceId that is not a current Daikin air conditioner is not read, and a warning is logged once. Invalid settings keep the adapter off, with one warning at startup.
+A DeviceId that is not a current Daikin air conditioner is not read, and a warning is logged once. Invalid effective settings keep the adapter off, with one warning (event 6300). Events 6301 and 6304 log the effective state (on with N units, or off) when it changes, and 6303 logs that the emergency switch is set.
+
+The previous configuration-only setup (before 0088) still works for an installation without profiles:
 
 ```powershell
 # From the repository root. Replace <kitchenId> and <room1Id> with the internal device numbers.
@@ -78,7 +99,7 @@ dotnet user-secrets set --project $api 'DaikinLocal:Devices:0:Host' '192.168.0.1
 dotnet user-secrets set --project $api 'DaikinLocal:Devices:0:DeviceId' '<kitchenId>'
 dotnet user-secrets set --project $api 'DaikinLocal:Devices:1:Host' '192.168.0.121'
 dotnet user-secrets set --project $api 'DaikinLocal:Devices:1:DeviceId' '<room1Id>'
-# Restart the API. To turn it off: dotnet user-secrets set --project $api 'DaikinLocal:Enabled' 'false'
+# Restart the API, then import it as above.
 ```
 
 **Recommendation:** reserve both addresses in the router (DHCP reservation by MAC). The name check prevents wrong data but cannot follow a moved unit.
@@ -90,7 +111,7 @@ dotnet user-secrets set --project $api 'DaikinLocal:Devices:1:DeviceId' '<room1I
 - **Failures.** A failure on one device backs off only that device: 2×, 4×, … the poll interval, at most 5 minutes (or the poll interval when that is longer). The other devices keep their cadence.
 - **Unreachable means "local source unavailable", not "device offline".** The adapter never writes connectivity, device state or offline events. A network error only makes the local source unavailable.
 - **Logging.** The API logs one Information message when the local source changes between reachable and unavailable (events 6313/6314), not one per request. Without a VPN the backend cannot see 192.168.0.x: expect a single "unavailable (timeout)" or "unreachable" line after startup, then silence.
-- **No migration.** Local readings use the existing tables.
+- **No migration.** Local readings and the profiles use the existing tables (profiles need migrations 014–016).
 
 ## Which value is shown
 

@@ -89,3 +89,4 @@ This index lists substantial Codex development prompts in sequence. Each linked 
 85. 2026-12-05 · [Излишък от солар → бойлер, енергиен отчет и Web Push на Android](0085-solar-surplus-energy-report-web-push.md)
 86. 2026-12-05 · [Локално четене на климатиците Daikin по LAN с резервен облак (ONECTA)](0086-daikin-local-lan-with-cloud-fallback.md)
 87. 2026-12-05 · [Нощна задача: поправки по данните, автоматизациите и интерфейса](0087-overnight-data-automation-ui-fixes.md)
+88. 2026-12-12 · [Един външен ключ: токените на Daikin и eWeLink под ключа на хранилището, настройките на DaikinLocal в базата](0088-vault-grant-keys-and-daikin-local-settings.md)

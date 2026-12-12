@@ -24,6 +24,17 @@ public sealed class DaikinLocalOptions
     public int PollSeconds { get; set; } = 60;
     public List<DaikinLocalDeviceOptions> Devices { get; set; } = [];
 
+    /// <summary>
+    /// Replaces the effective settings (the worker applies the current profiles or configuration on every pass). The unit list is swapped,
+    /// never mutated, so readers that hold the previous list stay consistent.
+    /// </summary>
+    public void Apply(bool enabled, int pollSeconds, IReadOnlyList<DaikinLocalDeviceOptions> devices)
+    {
+        Devices = devices.Select(device => new DaikinLocalDeviceOptions { Host = device.Host, DeviceId = device.DeviceId }).ToList();
+        PollSeconds = pollSeconds;
+        Enabled = enabled;
+    }
+
     /// <summary>How long a local reading stays current: two polls plus 30 seconds.</summary>
     public TimeSpan Freshness => TimeSpan.FromSeconds(2 * Math.Clamp(PollSeconds, MinimumPollSeconds, MaximumPollSeconds) + 30);
 

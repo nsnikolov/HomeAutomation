@@ -1,5 +1,6 @@
 import { PageHeader } from '../shared/PageHeader'
 import { AutomationSettings } from './automations/AutomationSettings'
+import { DaikinLocalSettings } from './DaikinLocalSettings'
 import { useId, useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api, ApiError } from '../shared/api'
@@ -21,6 +22,7 @@ export function ConfigurationSettings({ property }: { property: Property }) {
     <PropertyManagement current={property} />
     <RoomManagement property={property} />
     <AutomationSettings property={property} />
+    <DaikinLocalSettings property={property} />
     <h2>Provider configuration</h2>
     <p className="muted">Vault settings take effect after restart for providers configured to use the vault.</p>
     <ConfigurationScope property={property.id} title={property.name} />

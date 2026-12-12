@@ -36,6 +36,21 @@ catch (ProviderConfigurationException error)
     Environment.ExitCode = 1;
     return;
 }
+ProviderConfigurationStartup.GrantCommand? reencryptGrants;
+try { reencryptGrants = ProviderConfigurationStartup.ParseGrantReencryption(args); }
+catch (ProviderConfigurationException error)
+{
+    Console.Error.WriteLine(error.Message);
+    Environment.ExitCode = 1;
+    return;
+}
+if (reencryptGrants is not null && (migrate || bootstrap || discoverGrowatt || createProperty || promoteInitialOwner ||
+    rotateConfigurationKeys || convertConfigurationIdentifiers))
+{
+    Console.Error.WriteLine("Run the grant re-encryption command by itself.");
+    Environment.ExitCode = 1;
+    return;
+}
 TelemetryBackfillCommand.Options? backfillTelemetry;
 try { backfillTelemetry = TelemetryBackfillCommand.Parse(args); }
 catch (TelemetryBackfillException error)
@@ -135,6 +150,7 @@ if ((createProperty || promoteInitialOwner) && (migrate || bootstrap || discover
     return;
 }
 var builder = WebApplication.CreateBuilder(args.Where(arg => !ProviderConfigurationStartup.IsImportArgument(arg) &&
+    !ProviderConfigurationStartup.IsGrantArgument(arg) &&
     !TelemetryBackfillCommand.IsArgument(arg) && !LogicalDeviceInitializationCommand.IsArgument(arg) &&
     !SimulatorCleanupCommand.IsArgument(arg) && !RoomAssignmentClearingCommand.IsArgument(arg) &&
     !AutomationExamplesCommand.IsArgument(arg) && arg is not
@@ -178,6 +194,8 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<Migrations>();
 builder.Services.AddOptions<ConfigurationVaultOptions>().BindConfiguration("ConfigurationVault");
 builder.Services.AddSingleton(services => services.GetRequiredService<IOptions<ConfigurationVaultOptions>>().Value);
+builder.Services.AddSingleton(services => new ProviderGrantVault(services.GetRequiredService<ConfigurationVaultOptions>(),
+    services.GetRequiredService<Database>(), ProviderConfigurationStartup.VaultGrantProviders(services.GetRequiredService<IConfiguration>())));
 builder.Services.AddSingleton<ProviderConfigurationStore>();
 builder.Services.AddSingleton<IProviderConfiguration>(services => services.GetRequiredService<ProviderConfigurationStore>());
 builder.Services.AddSingleton<IObservationProvider, SimulatorProvider>();
@@ -358,6 +376,11 @@ await using var app = builder.Build();
 if (importProvider is not null)
 {
     if (!await ProviderConfigurationStartup.ImportAsync(app, importProvider)) Environment.ExitCode = 1;
+    return;
+}
+if (reencryptGrants is not null)
+{
+    if (!await providerConfiguration.ReencryptGrantsAsync(app, reencryptGrants)) Environment.ExitCode = 1;
     return;
 }
 if (rotateConfigurationKeys || convertConfigurationIdentifiers)

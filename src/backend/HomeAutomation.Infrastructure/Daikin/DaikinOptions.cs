@@ -16,8 +16,14 @@ public sealed class DaikinOptions
 
     internal int ManualCommandHeadroom => ManualReserve + 2;
 
+    /// <summary>
+    /// Set when the options come from the configuration vault: grants are then sealed with the vault key, so <see cref="TokenKey"/>
+    /// is only needed to read a grant still in the previous format (startup fails closed if such a grant exists without it).
+    /// </summary>
+    internal bool VaultGrants { get; init; }
+
     public bool IsConfigured => !string.IsNullOrWhiteSpace(ClientId) && !string.IsNullOrWhiteSpace(ClientSecret) &&
-        !string.IsNullOrWhiteSpace(OperatorEmail) && ValidCallback() && EncryptionKey() is not null &&
+        !string.IsNullOrWhiteSpace(OperatorEmail) && ValidCallback() && (VaultGrants || EncryptionKey() is not null) &&
         PollMinutes is >= 5 and <= 1440 && DailyLimit is >= 10 and <= 200 &&
         ManualReserve >= 2 && ManualReserve < DailyLimit && FreshMinutes >= PollMinutes * 2 && FreshMinutes <= 2880;
 

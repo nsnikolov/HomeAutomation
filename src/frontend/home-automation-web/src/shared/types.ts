@@ -312,6 +312,19 @@ export type ProviderConfigurationView = {
 export type ConfigurationView = {
   canEdit: boolean; keyAvailable: boolean; requiresHttps?: boolean; providers: ProviderConfigurationView[]
 }
+/** Local Daikin (LAN) settings of a property: ordinary settings, no secrets. */
+export type DaikinLocalDevice = { host: string; deviceId: number }
+export type DaikinLocalSettings = {
+  canEdit: boolean; revision: number; enabled: boolean; pollSeconds: number
+  devices: (DaikinLocalDevice & { state: string | null; lastSuccessAt: string | null })[]
+  candidates: { deviceId: number; name: string }[]
+  /** profile: this property's saved profile; configuration: the installation configuration before import; none. */
+  source: 'profile' | 'configuration' | 'none'
+  /** DaikinLocal:Enabled=false in the installation configuration keeps the source off whatever is saved here. */
+  disabledByInstallation: boolean
+  minimumPollSeconds: number; maximumPollSeconds: number
+}
+export type DaikinLocalSettingsUpdate = { revision: number; enabled: boolean; pollSeconds: number; devices: DaikinLocalDevice[] }
 export type ProviderConfigurationUpdate = {
   revision: number; pollSeconds: number; replacements: Record<string, string>; remove: string[]
   identifiers?: Record<string, string>
