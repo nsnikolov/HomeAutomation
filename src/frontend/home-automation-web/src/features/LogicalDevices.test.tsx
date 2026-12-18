@@ -378,7 +378,7 @@ describe('logical dashboard sources', () => {
       property={property} now={now} /></MemoryRouter>)
 
     expect(screen.getByText('900 W')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: /Open Heat pump power meter for Active power: 900 W/ })).toHaveAttribute('href', '/properties/3/ewelink')
+    expect(screen.getByRole('link', { name: /Open Heat pump power meter for\s*Active power.*900 W/ })).toHaveAttribute('href', '/properties/3/ewelink')
     expect(screen.getAllByText(/Heat pump power meter · Sonoff POWR3 · eWeLink/).length).toBeGreaterThan(0)
     expect(screen.getByText(/The current device does not report this measurement/)).toBeInTheDocument()
     expect(screen.getByText('—')).toBeInTheDocument()

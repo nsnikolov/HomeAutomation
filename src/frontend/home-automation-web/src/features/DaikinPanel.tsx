@@ -213,8 +213,10 @@ function AirConditionerCard({ device, property, writes, detailed }: {
   // Mirrors DaikinCommandStatus.Blocks on the server: fan speed and fan mode share the fanSpeed object.
   const fanFamily = (operation: string) => operation === 'fan' || operation === 'fanMode'
   const modeScoped = (operation: string) => operation === 'temperature' || fanFamily(operation)
+  // An offline unit cannot take a command (the server refuses it too): its last values stay visible, its controls do not work.
+  const offline = device.connectivity === 'offline'
   function blocked(operation: string) {
-    return !writes || !supportedAc || command.isPending || deviceBlocked || [...visible.values()].some(open =>
+    return !writes || !supportedAc || offline || command.isPending || deviceBlocked || [...visible.values()].some(open =>
       open.status === 'awaitingConfirmation' && (open.operation === operation ||
         (fanFamily(operation) && fanFamily(open.operation)) ||
         (operation === 'mode' && modeScoped(open.operation)) ||
@@ -292,7 +294,7 @@ function AirConditionerCard({ device, property, writes, detailed }: {
         <Lock size={15} aria-hidden /></span>}
       {supportedAc && <button type="button" className="daikin-power" aria-label="Захранване" aria-pressed={on}
         aria-busy={busy('power') || undefined}
-        title={!known ? 'Състоянието на захранването е неизвестно' : on ? 'Изключи' : 'Включи'}
+        title={offline ? 'Устройството е офлайн: командите са недостъпни' : !known ? 'Състоянието на захранването е неизвестно' : on ? 'Изключи' : 'Включи'}
         disabled={!known || !device.controls.power.includes(next) || blocked('power')} onClick={() => submit('power', next)}>
         {busy('power') ? <Spinner size={20} /> : <Power size={20} aria-hidden />}
       </button>}

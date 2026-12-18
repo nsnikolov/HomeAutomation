@@ -100,7 +100,10 @@ export function DashboardTile({ value, sources, now, timeZone, propertyId, detai
     'data-state': variant === 'status' ? flag === true ? 'on' : flag === false ? 'off' : undefined : undefined,
   }
   return route
-    ? <Link {...attributes} to={route} title={tooltip} aria-label={`Open ${main.source?.deviceName} for ${label}: ${text}. ${summary}`}>{contents}</Link>
+    // The link is named by its visible text (WCAG 2.5.3, label in name), with the destination before it and the freshness after it
+    // for screen readers only (without a time, the detail line already gives the summary).
+    ? <Link {...attributes} to={route} title={tooltip}><span className="sr-only">Open {main.source?.deviceName} for </span>{contents}
+      {observedAt && <span className="sr-only">. {summary}</span>}</Link>
     : <div {...attributes} title={tooltip}>{contents}</div>
 }
 

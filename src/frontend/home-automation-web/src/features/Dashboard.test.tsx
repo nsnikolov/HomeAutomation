@@ -124,10 +124,10 @@ describe('configurable dashboard', () => {
       </Routes>
     </MemoryRouter>)
     expect(screen.queryByRole('button')).not.toBeInTheDocument()
-    expect(screen.getByRole('link', { name: /Open Thermometer for Thermometer reading/ })).toHaveAttribute('href', tuya.route)
+    expect(screen.getByRole('link', { name: /Open Thermometer for\s*Thermometer reading/ })).toHaveAttribute('href', tuya.route)
     expect(screen.queryByRole('link', { name: /Deleted source|Other property/ })).not.toBeInTheDocument()
     expect(screen.getByText('—')).toBeInTheDocument()
-    const navigation = screen.getByRole('link', { name: /Open Heater for Relay/ })
+    const navigation = screen.getByRole('link', { name: /Open Heater for\s*Relay/ })
     expect(navigation).toHaveAttribute('href', source.route)
     fireEvent.click(navigation)
     expect(screen.getByRole('heading', { name: 'Provider detail' })).toBeInTheDocument()
@@ -287,7 +287,7 @@ describe('configurable dashboard', () => {
       id: 'load', sourceKey: master.key, label: 'Load', variant: 'sum', size: 'wide',
       parts: [{ sourceKey: master.key, label: 'M' }, { sourceKey: slave.key, label: 'S' }],
     }))
-    const tile = await screen.findByRole('link', { name: /for Load: 676 W/ })
+    const tile = await screen.findByRole('link', { name: /for\s*Load.*676 W/ })
     expect(tile).toHaveAttribute('data-size', 'wide')
     expect(tile).toHaveAttribute('data-variant', 'sum')
     expect(tile.querySelector('.dash-tile-parts')).toHaveTextContent('M 287 · S 389')

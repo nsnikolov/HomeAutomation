@@ -103,11 +103,14 @@ export function LogicalDevices({ property, search = '', hardware: providerDevice
     <p className="muted">A logical device keeps one identity and one history while its physical hardware is replaced. New hardware gets an
       automatic identity once the property uses logical devices; you decide whether it is new equipment or a replacement.</p>
     {notice && <p role="status">{notice}</p>}
-    <div className="monitor-actions" role="tablist" aria-label="Device management views">
-      <Button type="button" role="tab" aria-selected={tab === 'logical'} variant={tab === 'logical' ? 'default' : 'outline'}
-        onClick={() => setTab('logical')}>Logical devices</Button>
-      <Button type="button" role="tab" aria-selected={tab === 'hardware'} variant={tab === 'hardware' ? 'default' : 'outline'}
-        onClick={() => setTab('hardware')}>Unassigned and new hardware ({newHardware.length})</Button>
+    <div className="monitor-actions">
+      {/* Only the tabs are in the tablist (ARIA: a tablist owns tabs only); the create button sits beside it. */}
+      <div className="monitor-actions" role="tablist" aria-label="Device management views">
+        <Button type="button" role="tab" aria-selected={tab === 'logical'} variant={tab === 'logical' ? 'default' : 'outline'}
+          onClick={() => setTab('logical')}>Logical devices</Button>
+        <Button type="button" role="tab" aria-selected={tab === 'hardware'} variant={tab === 'hardware' ? 'default' : 'outline'}
+          onClick={() => setTab('hardware')}>Unassigned and new hardware ({newHardware.length})</Button>
+      </div>
       {canManage && <Button type="button" variant="outline" onClick={() => open({ type: 'create' })}>Create logical device</Button>}
     </div>
     {panel?.type === 'create' && <LogicalDeviceForm property={property} rooms={roomList} hardware={hardware} initial={panel.device}

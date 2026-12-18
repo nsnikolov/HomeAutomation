@@ -467,4 +467,18 @@ describe('offline unit', () => {
     const history = screen.getByRole('list', { name: 'Последни команди' })
     expect(history).toHaveTextContent('19.11.2026, 10:00')
   })
+
+  it('keeps every control of an offline unit disabled and sends nothing', () => {
+    view({ ...device, connectivity: 'offline', quality: 'stale', offlineSince: '2026-11-21T09:30:00Z', fanMode: 'quiet',
+      controls: { ...device.controls, fan: { min: 1, max: 5, step: 1 }, fanModes: ['auto', 'quiet', 'fixed'] } })
+    expect(power()).toBeDisabled()
+    expect(power()).toHaveAttribute('title', 'Устройството е офлайн: командите са недостъпни')
+    expect(raise()).toBeDisabled()
+    expect(lower()).toBeDisabled()
+    expect(screen.getByRole('button', { name: /^Режим/ })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Вентилатор: Тихо' })).toBeDisabled()
+    fireEvent.click(power())
+    fireEvent.click(raise())
+    expect(command).not.toHaveBeenCalled()
+  })
 })

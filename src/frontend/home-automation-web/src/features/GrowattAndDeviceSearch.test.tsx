@@ -95,8 +95,8 @@ describe('Growatt availability and PV display', () => {
     }] }]
     render(<MemoryRouter><DashboardGroups groups={groups} sources={new Map([pv, load].map(item => [item.key, item]))}
       property={{ id: 1, name: 'House', timeZone: 'UTC' }} now={Date.parse(at)} /></MemoryRouter>)
-    expect(screen.getByRole('link', { name: /PV now: 0 W/ })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: /Load now: 4 W/ })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /PV now.*0 W/ })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /Load now.*4 W/ })).toBeInTheDocument()
   })
 })
 

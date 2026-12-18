@@ -335,9 +335,10 @@ npm.cmd run lint
 npm.cmd run typecheck
 npm.cmd run build
 npm.cmd test
+npm.cmd run e2e
 ```
 
-GitHub Actions runs the same checks, with every opt-in MySQL test against a throwaway MySQL 8.4 container, on each push and pull request. See [tests and continuous integration](docs/development/testing-and-ci.md) for where to find the results and how to prepare the MySQL fixtures locally.
+GitHub Actions runs the same checks, with every opt-in MySQL test against a throwaway MySQL 8.4 container and the Playwright end-to-end tests against a mocked API, on each push and pull request. See [tests and continuous integration](docs/development/testing-and-ci.md) for where to find the results and how to prepare the MySQL fixtures locally.
 
 The xUnit API tests use a test host and synthetic property memberships. The unit and frontend tests cover freshness, device capabilities, parallel-inverter aggregation, simulator scenarios, and the read-only dashboard. For a manual integration check, sign in and wait for multiple samples on the Energy page. Close all browser tabs, wait two sample intervals, reopen the page and verify that the history includes those intervals.
 
