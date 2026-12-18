@@ -91,3 +91,4 @@ This index lists substantial Codex development prompts in sequence. Each linked 
 87. 2026-12-05 · [Нощна задача: поправки по данните, автоматизациите и интерфейса](0087-overnight-data-automation-ui-fixes.md)
 88. 2026-12-12 · [Един външен ключ: токените на Daikin и eWeLink под ключа на хранилището, настройките на DaikinLocal в базата](0088-vault-grant-keys-and-daikin-local-settings.md)
 89. 2026-12-12 · [Пакетиране за Synology DS225+ (Container Manager), достъп през VPN, пренасяне на базата и ключовете](0089-synology-container-deployment.md)
+90. 2026-12-18 · [Drag-and-drop подреждане на плочките и групите в таблото](0090-dashboard-drag-and-drop-ordering.md)

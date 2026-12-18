@@ -329,8 +329,31 @@ h3 { font-size: .98rem; font-weight: 650; }
 .dash-container { container-type: inline-size; min-width: 0; }
 /* Below two tile columns, wide and large tiles take the single column. */
 @container (max-width: 337px) {
-  .dash-tile[data-size="wide"], .dash-tile[data-size="large"] { grid-column: auto; }
+  .dash-tile[data-size="wide"], .dash-tile[data-size="large"],
+  .dash-arrange-cell[data-size="wide"], .dash-arrange-cell[data-size="large"] { grid-column: auto; }
 }
+/* Arrange mode („Подреди“): the same grid; each tile sits in a cell that takes its size, with a grip and a move menu in the
+   corner. Dashed borders mark what can move; a blue bar marks the gap a drop lands in. */
+.dash-arrange-note { margin: 0 0 12px; }
+.dash-arrange-cell { position: relative; min-width: 0; }
+.dash-arrange-cell[data-size="wide"] { grid-column: span 2; }
+.dash-arrange-cell[data-size="large"] { grid-column: span 2; grid-row: span 2; }
+.dash-grid[data-arranging] .dash-tile { border-style: dashed; border-color: #9fb1c1; }
+.dash-arrange-tools { position: absolute; right: 4px; bottom: 4px; display: flex; align-items: center; gap: 2px; padding: 2px;
+  border-radius: 9px; background: rgb(255 255 255 / .92); box-shadow: 0 0 0 1px var(--border); }
+.dash-arrange-heading { display: flex; align-items: center; gap: 6px; padding: 2px 4px; border: 1px dashed #9fb1c1; border-radius: 8px;
+  position: relative; overflow: visible; }
+.dash-arrange-heading h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.dash-arrange-handle { align-self: center; }
+.dash-arrange-cell[data-dragging] > .dash-tile, .dash-arrange-heading[data-dragging] { opacity: .45; }
+.dash-arrange-cell[data-lifted] > .dash-tile, .dash-arrange-heading[data-lifted] { outline: 2px solid #5373c7; outline-offset: 2px;
+  box-shadow: 0 6px 18px rgb(20 40 70 / .18); }
+.dash-arrange-cell[data-drop]::before, .dash-arrange-heading[data-drop]::before, .dash-arrange-end[data-drop]::before {
+  content: ""; position: absolute; z-index: 2; border-radius: 3px; background: #2f5fc4; pointer-events: none; }
+.dash-arrange-cell[data-drop="before"]::before { top: 0; bottom: 0; left: calc(var(--tile-gap) / -2 - 2px); width: 4px; }
+.dash-arrange-cell[data-drop="after"]::before { top: 0; bottom: 0; right: calc(var(--tile-gap) / -2 - 2px); width: 4px; }
+.dash-arrange-heading[data-drop]::before, .dash-arrange-end[data-drop]::before { left: 0; right: 0; top: -7px; height: 4px; }
+.dash-arrange-end { position: relative; min-height: 12px; margin: 0; }
 .monitor-view-toggle {
   display: inline-flex; align-items: center; gap: 2px; padding: 3px;
   border: 1px solid #cbd8e1; border-radius: 8px; background: #eef3f5;

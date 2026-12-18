@@ -2,6 +2,9 @@ import { useEffect, useState } from 'react'
 import type { DashboardReading, DashboardSource, DashboardTileSize, DashboardTileVariant, DashboardValue } from '../../shared/types'
 import { displayNumber } from '../../shared/utils'
 
+/** The dashboard snapshot's query key (layout and readings of one property). */
+export const dashboardKey = (id: number) => ['property', id, 'dashboard'] as const
+
 export const providerNames: Record<DashboardSource['provider'], string> = {
   growatt: 'Growatt', daikin: 'Daikin ONECTA', ewelink: 'eWeLink', tuya: 'Smart Life / Tuya', simulator: 'Simulator (simulated)',
   logical: 'Logical device',

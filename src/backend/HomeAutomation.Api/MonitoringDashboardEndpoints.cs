@@ -58,7 +58,7 @@ internal static class MonitoringDashboardEndpoints
             };
         });
         dashboard.MapPut("", async (long propertyId, HttpContext http, DashboardUpdate update,
-            IMonitoringDashboard store, CancellationToken ct) =>
+            IMonitoringDashboard store, IMonitoringDashboardNotifier notifier, CancellationToken ct) =>
         {
             if (ValidationError(update) is { } error) return Invalid(error);
             DashboardSaveResult result;
@@ -73,6 +73,8 @@ internal static class MonitoringDashboardEndpoints
                 return Results.Problem(statusCode: 503, title: "Dashboard storage permissions are incomplete.",
                     detail: "Ask a database administrator to verify the dashboard table permissions, then retry.");
             }
+            // Other open browsers of this property reload the layout (a new order from Arrange mode, or an editor save).
+            if (result == DashboardSaveResult.Saved) await notifier.ChangedAsync(propertyId, ct);
             return result switch
             {
                 DashboardSaveResult.Saved => Results.NoContent(),

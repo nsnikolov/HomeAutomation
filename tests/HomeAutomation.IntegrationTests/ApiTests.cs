@@ -114,6 +114,45 @@ public sealed class ApiTests : IClassFixture<ApiTests.Host>
         }
     }
 
+    [Fact]
+    public async Task SavedDashboardNotifiesOtherBrowsersAndRefusedSavesDoNot()
+    {
+        const string path = "/api/v1/properties/1/dashboard";
+        var notifier = new RecordingDashboardNotifier();
+        using var notifying = host.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<IMonitoringDashboardNotifier>();
+            services.AddSingleton<IMonitoringDashboardNotifier>(notifier);
+        }));
+        async Task<HttpClient> Client(string user)
+        {
+            var client = notifying.CreateClient();
+            client.DefaultRequestHeaders.Add("X-Test-User", user);
+            var csrf = await client.GetFromJsonAsync<JsonElement>("/api/v1/session/csrf");
+            client.DefaultRequestHeaders.Add("X-CSRF-TOKEN", csrf.GetProperty("token").GetString());
+            return client;
+        }
+        using var viewer = await Client("viewer");
+        using var editor = await Client("dashboard-editor");
+        var revision = (await editor.GetFromJsonAsync<DashboardSnapshot>(path))!.Revision;
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await viewer.PutAsJsonAsync(path, new DashboardUpdate(revision, []))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await editor.PutAsJsonAsync(path, new DashboardUpdate("invalid", []))).StatusCode);
+        Assert.Empty(notifier.Properties);
+        Assert.Equal(HttpStatusCode.NoContent, (await editor.PutAsJsonAsync(path, new DashboardUpdate(revision, []))).StatusCode);
+        Assert.Equal([1L], notifier.Properties);
+    }
+
+    private sealed class RecordingDashboardNotifier : IMonitoringDashboardNotifier
+    {
+        public List<long> Properties { get; } = [];
+        public Task ChangedAsync(long property, CancellationToken ct)
+        {
+            lock (Properties) Properties.Add(property);
+            return Task.CompletedTask;
+        }
+    }
+
     [DashboardSaveMySqlFact]
     public async Task DashboardSaveUsesTheScopedRuntimeGrantForBulgarianMultiProviderWidgets()
     {

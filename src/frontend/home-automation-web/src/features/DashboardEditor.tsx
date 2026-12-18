@@ -9,9 +9,9 @@ import type {
 import { Button, Input } from '../shared/ui'
 import { metricLabels } from './Devices'
 import { providerNames, useDashboardTime, WidgetPreview } from './DashboardWidgets'
-import { tileSize, tileSizes, tileVariant, tileVariants } from './dashboard/model'
+import { dashboardKey, tileSize, tileSizes, tileVariant, tileVariants } from './dashboard/model'
 
-export const dashboardKey = (id: number) => ['property', id, 'dashboard'] as const
+export { dashboardKey }
 const emptySources: DashboardSource[] = []
 const newId = () => crypto.randomUUID()
 const newValue = (): DashboardValue => ({ id: newId(), sourceKey: '', label: null, colorMode: 'automatic', customColor: null,
