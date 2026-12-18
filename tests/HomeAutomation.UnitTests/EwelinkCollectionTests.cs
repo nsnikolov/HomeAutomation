@@ -340,7 +340,9 @@ public sealed class EwelinkCollectionTests
         Assert.Equal("activationUnconfirmed", failure.Status);
         Assert.Equal(EwelinkElectricalReporting.UnconfirmedLimit, host.Sent.Count);
         Assert.False(state.IsStopped);
-        Assert.Equal("activationUnconfirmed", state.Status(Meter(host.Sent.First())).Status);
+        // The last unconfirmed meter: its back-off has just started. (The first meter's 1-minute back-off can already be over:
+        // this clock advances with every timer, periodic ones included, so under load virtual time runs ahead of the test.)
+        Assert.Equal("activationUnconfirmed", state.Status(Meter(host.Sent.Last())).Status);
 
         // Viewer-only mode now backs off per meter too: an unconfirmed command never stops activation for the process, the
         // meter shows activationUnconfirmed only while its back-off lasts, and repeated losses reconnect the socket.

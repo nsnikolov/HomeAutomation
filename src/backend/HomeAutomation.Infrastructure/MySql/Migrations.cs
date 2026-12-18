@@ -15,9 +15,12 @@ public sealed class Migrations(Database database, ILogger<Migrations>? logger = 
     public async Task ApplyAsync(CancellationToken cancellationToken)
     {
         await using var connection = await database.OpenAsync(cancellationToken);
+        // GET_LOCK names are server-wide: scope the lock to this schema (as the rollup lock is), so migrations of different
+        // schemas on one server do not wait for each other. One schema still migrates one runner at a time.
         const string lockName = "homeautomation:schema-migrations";
+        const string scopedLock = "CONCAT(@Name, ':', LEFT(SHA2(DATABASE(), 256), 24))";
         var args = new { Name = lockName };
-        if (await connection.ExecuteScalarAsync<int?>(Query("SELECT GET_LOCK(@Name, 30)", cancellationToken, args)) != 1)
+        if (await connection.ExecuteScalarAsync<int?>(Query($"SELECT GET_LOCK({scopedLock}, 30)", cancellationToken, args)) != 1)
             throw new InvalidOperationException("Could not acquire the schema migration lock.");
 
         try
@@ -61,7 +64,7 @@ public sealed class Migrations(Database database, ILogger<Migrations>? logger = 
         }
         finally
         {
-            await connection.ExecuteScalarAsync<int?>(Query("SELECT RELEASE_LOCK(@Name)", CancellationToken.None, args));
+            await connection.ExecuteScalarAsync<int?>(Query($"SELECT RELEASE_LOCK({scopedLock})", CancellationToken.None, args));
         }
     }
 
