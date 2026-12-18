@@ -19,6 +19,8 @@ namespace HomeAutomation.UnitTests;
 /// rollups that report only the coverage the readings support. No provider is contacted: HTTP fails closed and the
 /// socket is a fixture channel.
 /// </summary>
+// Shares homeautomation_history_test with TelemetryHistoryMySqlTests, whose upgrade test drops and recreates tables.
+[Collection("history-mysql")]
 public sealed class EwelinkCollectionMySqlTests
 {
     private static readonly DateTimeOffset Start = new(2026, 11, 26, 10, 0, 0, TimeSpan.Zero);

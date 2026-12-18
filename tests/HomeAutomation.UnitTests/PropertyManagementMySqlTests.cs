@@ -161,8 +161,10 @@ public sealed class PropertyManagementMySqlTests
         var samples = await SampleCountAsync(f, f.Property);
         Assert.Equal(ManagementStatus.Forbidden, (await store.DeleteRoomAsync(f.Viewer, f.Property, loft, default)).Status);
         // Without the runtime DELETE grant on rooms the deletion reports the missing grant and rolls back the cleared assignments.
+        // The runtime account as MySQL matched it ('localhost' or '127.0.0.1' depends on the server's host name resolution).
+        var runtimeAccount = await MySqlAccountAsync(Runtime());
         await using (var db = await f.Admin.OpenAsync(default))
-            await db.ExecuteAsync("REVOKE DELETE ON rooms FROM 'logical_runtime'@'127.0.0.1'");
+            await db.ExecuteAsync($"REVOKE DELETE ON rooms FROM {runtimeAccount}");
         try
         {
             var denied = await store.DeleteRoomAsync(f.Editor, f.Property, loft, default);
@@ -176,7 +178,7 @@ public sealed class PropertyManagementMySqlTests
         finally
         {
             await using var db = await f.Admin.OpenAsync(default);
-            await db.ExecuteAsync("GRANT DELETE ON rooms TO 'logical_runtime'@'127.0.0.1'");
+            await db.ExecuteAsync($"GRANT DELETE ON rooms TO {runtimeAccount}");
         }
         Assert.Equal(ManagementStatus.Done, (await store.DeleteRoomAsync(f.Editor, f.Property, loft, default)).Status);
         Assert.Equal(ManagementStatus.NotFound, (await store.DeleteRoomAsync(f.Editor, f.Property, loft, default)).Status);
@@ -464,6 +466,15 @@ public sealed class PropertyManagementMySqlTests
             new FixedClock(Now.AddHours(1)));
 
     private static Database Admin() => Open("HOMEAUTOMATION_LOGICAL_TEST_MYSQL");
+    /// <summary>The account a connection authenticated as, quoted for GRANT and REVOKE.</summary>
+    private static async Task<string> MySqlAccountAsync(Database database)
+    {
+        await using var connection = await database.OpenAsync(default);
+        var current = await connection.ExecuteScalarAsync<string>("SELECT CURRENT_USER()");
+        var at = current!.LastIndexOf('@');
+        return $"'{current[..at]}'@'{current[(at + 1)..]}'";
+    }
+
     private static Database Runtime() =>
         Environment.GetEnvironmentVariable("HOMEAUTOMATION_LOGICAL_TEST_RUNTIME") is { Length: > 0 } ? Open("HOMEAUTOMATION_LOGICAL_TEST_RUNTIME") : Admin();
 

@@ -15,6 +15,8 @@ namespace HomeAutomation.UnitTests;
 /// Opt-in tests against a disposable <c>homeautomation_history_test</c> schema. The optional runtime connection should use
 /// an account limited to SELECT, INSERT and UPDATE so the tests prove rollups and reads need no further grants.
 /// </summary>
+// One schema (homeautomation_history_test) with EwelinkCollectionMySqlTests: never in parallel.
+[Collection("history-mysql")]
 public sealed class TelemetryHistoryMySqlTests
 {
     private static readonly DateTimeOffset Now = new(2026, 10, 27, 0, 20, 0, TimeSpan.Zero);

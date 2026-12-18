@@ -1,22 +1,74 @@
-name: Foundation checks
+name: CI
+# Runs on every push and pull request, on every branch. No secrets, no deploy, nothing reaches the NAS or a real
+# provider: the MySQL tests use a throwaway mysql:8.4 container inside the runner, the frontend tests mock the API.
 on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  # Throwaway root password of the disposable test server below; not a secret.
+  FIXTURE_MYSQL_PORT: 3307
+  FIXTURE_MYSQL_ROOT_PASSWORD: fixture-root
+
 jobs:
   backend:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.x'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/Directory.*.props') }}
+          restore-keys: nuget-${{ runner.os }}-
+      # Host networking, so the tests connect from 127.0.0.1 exactly as on a developer machine (a published port would
+      # make every client the Docker bridge address). Port 3307: the configuration and provider fixtures refuse 3306.
+      - name: Start disposable MySQL 8.4
+        run: |
+          docker run -d --name ha-ci-mysql --network host -e MYSQL_ROOT_PASSWORD="$FIXTURE_MYSQL_ROOT_PASSWORD" \
+            mysql:8.4 --port="$FIXTURE_MYSQL_PORT" --bind-address=127.0.0.1 --mysqlx=OFF --skip-name-resolve=OFF
       - run: dotnet restore HomeAutomation.slnx
       - run: dotnet build HomeAutomation.slnx --no-restore -c Release
-      - run: dotnet test HomeAutomation.slnx --no-build -c Release
+      - name: Wait for MySQL
+        run: |
+          for attempt in $(seq 1 60); do
+            if docker exec -e MYSQL_PWD="$FIXTURE_MYSQL_ROOT_PASSWORD" ha-ci-mysql \
+                mysqladmin --protocol=TCP -h 127.0.0.1 -P "$FIXTURE_MYSQL_PORT" -u root ping --silent; then exit 0; fi
+            sleep 2
+          done
+          docker logs ha-ci-mysql
+          exit 1
+      # Creates the homeautomation_*_test schemas and runtime accounts and appends HOMEAUTOMATION_*_TEST_MYSQL to $GITHUB_ENV.
+      - name: Prepare MySQL test fixtures
+        run: |
+          printf '#!/bin/sh\nexec docker exec -i -e MYSQL_PWD ha-ci-mysql mysql "$@"\n' > "$RUNNER_TEMP/mysql"
+          chmod +x "$RUNNER_TEMP/mysql"
+          MYSQL_CLIENT="$RUNNER_TEMP/mysql" bash tests/mysql-fixtures.sh
+      - name: Test
+        run: dotnet test HomeAutomation.slnx --no-build -c Release --logger trx --results-directory TestResults
+      - name: Upload test results
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-test-results
+          path: TestResults
+          retention-days: 14
 
   frontend:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: src/frontend/home-automation-web
@@ -28,5 +80,7 @@ jobs:
           cache: npm
           cache-dependency-path: src/frontend/home-automation-web/package-lock.json
       - run: npm ci
-      - run: npm run build
+      - run: npm run lint
+      - run: npm run typecheck
       - run: npm test
+      - run: npm run build

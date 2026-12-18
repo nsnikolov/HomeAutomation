@@ -31,13 +31,13 @@ statements=""
 for name in $empty_schemas $migrated_schemas; do
   statements+="DROP DATABASE IF EXISTS homeautomation_${name}_test; CREATE DATABASE homeautomation_${name}_test CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;"
 done
-# DML-only runtime accounts, like the production runtime account; the tests grant or revoke anything more themselves.
-# Hosts follow the tests: they GRANT to 'dashboard_save_runtime'@'localhost' and REVOKE from 'logical_runtime'@'127.0.0.1'.
-for entry in logical_runtime:logical:127.0.0.1 dashboard_save_runtime:dashboard_save:localhost \
-    provider_runtime:provider:localhost configuration_runtime:configuration:localhost; do
+# DML-only runtime accounts, like the production runtime account; the tests grant or revoke anything more themselves (to the
+# account they connected as). '127.0.0.1': MySQL on Linux matches a TCP loopback client to that, not to 'localhost'.
+for entry in logical_runtime:logical:127.0.0.1 dashboard_save_runtime:dashboard_save:127.0.0.1 \
+    provider_runtime:provider:127.0.0.1 configuration_runtime:configuration:127.0.0.1; do
   IFS=: read -r user schema account_host <<<"$entry"
   account="'$user'@'$account_host'"
-  statements+="DROP USER IF EXISTS $account; CREATE USER $account IDENTIFIED BY '$runtime_password';"
+  statements+="DROP USER IF EXISTS '$user'@'localhost'; DROP USER IF EXISTS $account; CREATE USER $account IDENTIFIED BY '$runtime_password';"
   statements+="GRANT SELECT, INSERT, UPDATE ON \`homeautomation_${schema}_test\`.* TO $account;"
 done
 sql -e "$statements"

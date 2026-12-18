@@ -153,6 +153,15 @@ public sealed class ApiTests : IClassFixture<ApiTests.Host>
         }
     }
 
+    /// <summary>The account a connection authenticated as, quoted for GRANT and REVOKE.</summary>
+    private static async Task<string> MySqlAccountAsync(Database database)
+    {
+        await using var connection = await database.OpenAsync(default);
+        var current = await connection.ExecuteScalarAsync<string>("SELECT CURRENT_USER()");
+        var at = current!.LastIndexOf('@');
+        return $"'{current[..at]}'@'{current[(at + 1)..]}'";
+    }
+
     [DashboardSaveMySqlFact]
     public async Task DashboardSaveUsesTheScopedRuntimeGrantForBulgarianMultiProviderWidgets()
     {
@@ -237,7 +246,8 @@ public sealed class ApiTests : IClassFixture<ApiTests.Host>
         Assert.Equal("Dashboard storage permissions are incomplete.", problem.RootElement.GetProperty("title").GetString());
         Assert.DoesNotContain("dashboard_save_runtime", problem.RootElement.GetRawText(), StringComparison.Ordinal);
 
-        await db.ExecuteAsync("GRANT DELETE ON homeautomation_dashboard_save_test.dashboard_groups TO 'dashboard_save_runtime'@'localhost'");
+        // The runtime account as MySQL matched it: 'localhost' or '127.0.0.1' depends on the server's host name resolution.
+        await db.ExecuteAsync($"GRANT DELETE ON homeautomation_dashboard_save_test.dashboard_groups TO {await MySqlAccountAsync(new Database(runtimeConnection.ConnectionString))}");
         Assert.Equal(HttpStatusCode.NoContent, (await client.PutAsJsonAsync(path, update)).StatusCode);
         var projection = await client.GetFromJsonAsync<JsonElement>(path);
         Assert.Equal("СТЪРГЕЛ", projection.GetProperty("groups")[0].GetProperty("title").GetString());

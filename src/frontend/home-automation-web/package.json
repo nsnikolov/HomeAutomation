@@ -8,6 +8,8 @@
     "dev": "vite",
     "dev:https": "vite --mode local-https",
     "build": "tsc --noEmit && vite build",
+    "lint": "node scripts/lint.mjs",
+    "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "preview": "vite preview"
   },
