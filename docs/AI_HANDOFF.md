@@ -1,6 +1,6 @@
 # Home Automation development handoff
 
-Updated 2026-12-18 (0090). [AGENTS.md](../AGENTS.md) contains the shared development rules. This file records shipped behavior and the latest verified state. The [roadmap](architecture/08-implementation-roadmap.md) records intended future work.
+Updated 2026-12-19 (0091). [AGENTS.md](../AGENTS.md) contains the shared development rules. This file records shipped behavior and the latest verified state. The [roadmap](architecture/08-implementation-roadmap.md) records intended future work.
 
 ## Current implementation
 
@@ -212,7 +212,7 @@ Keep manual commands on provider pages and behind explicit authorization. Record
 
 ## Current status and next steps
 
-- **Live installation (since 2026-12-15).** Synology DS225+ in Sofia, Container Manager, image `homeautomation:c1a390a88f`, MySQL 8.4. It is reachable only inside the Tailscale tailnet at `https://synology-lidice.tail371188.ts.net` (`tailscale serve` → `127.0.0.1:8080`, trusted proxy `172.30.80.1`). Routine updates use `deploy/synology/deploy.ps1` (see [Synology deployment](deployment/synology.md)).
+- **Live installation (since 2026-12-15).** Synology DS225+ in Sofia, Container Manager, image `homeautomation:c1a390a88f`, MySQL 8.4. It is reachable only inside the Tailscale tailnet at `https://synology-lidice.tail371188.ts.net` (`tailscale serve` → `127.0.0.1:8080`, trusted proxy `172.30.80.1`). Routine updates use `deploy/synology/deploy.ps1` (see [Synology deployment](deployment/synology.md)). Since [prompt 0091](prompts/0091-deploy-strip-cr-skipbuild.md) every NAS step goes to ssh's standard input as LF-only bytes (`deploy/synology/nas-remote.ps1`); before that, Windows PowerShell 5.1 appended CRLF to the piped script and the first real deploy (image `9222ddb9b5`) stopped at preflight with `$'\r': command not found` (the checks had run; nothing on the NAS changed beyond `mkdir -p images`). `-SkipBuild [-ImageTag <tag>]` reuses a built archive whose SHA-256 matches.
 - **The Windows backend is retired as a live installation.** Never start it with the provider profiles while the NAS runs: both use the same OAuth grants and quotas. A seven-minute overlap on 2026-12-15 already invalidated the Windows copy of the Daikin grant (`reauthorizationRequired` there; the NAS kept the valid grant). The Windows database is a stale copy from the 2026-12-15 export. Local development must not poll the real providers with these grants.
 - **Database on the NAS (read-only check, 2026-12-16):**
   - all 31 migrations (001–031) are applied;
@@ -239,6 +239,8 @@ Keep manual commands on provider pages and behind explicit authorization. Record
 - Use the [roadmap](architecture/08-implementation-roadmap.md) for new work when requested. Do not treat its future architecture as deployed.
 
 ## Verification baseline
+
+- **Deploy CR fix 0091 (2026-12-19)** — `tests/synology-deploy.tests.ps1` passed under Windows PowerShell 5.1: LF-only scripts for all seven NAS steps (`sh -n` with Git's sh), the exact bytes reaching a fake ssh's standard input, argument quoting, exit code and output lines, checksum checks, `-SkipBuild`/`-ImageTag` reuse and refusals. The dry-run output is identical to before. No NAS, Docker or network use.
 
 - **Dashboard Arrange mode 0090 (2026-12-18)** — Release build 0 warnings; backend 365 + 98 passed (new `SavedDashboardNotifiesOtherBrowsersAndRefusedSavesDoNot`). Vitest 303 passed (9 new in `DashboardArrange.test.tsx`: pure moves, hidden groups, refusals, restoring an order without undoing renames; on the page: old layout in the same order and nothing draggable outside the mode, tile within and across groups, group by heading, optimistic save with the right order and revision, 409 rollback with toast, Undo, revert after Done, keyboard lift/arrows/drop/Esc); type-check and build passed (no lint script). A temporary headless-Chrome harness with mocked data (deleted) checked 1280 px and a 390 px container. No backend was started and no database was touched.
 

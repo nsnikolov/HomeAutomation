@@ -4,7 +4,8 @@ Routine update of Home Automation on the Synology NAS, with automatic rollback o
 
 .DESCRIPTION
 Steps (each one prints what it does; -DryRun prints them without building, connecting or copying anything):
-  1. build      build-image.ps1 -> artifacts/synology/homeautomation-<tag>.tar.gz (+ .sha256)
+  1. build      build-image.ps1 -> artifacts/synology/homeautomation-<tag>.tar.gz (+ .sha256); with -SkipBuild the
+                archive of that tag is reused when it exists and its SHA-256 matches the .sha256 file
   2. preflight  SSH: project files present, docker reachable, current HA_VERSION read from .env, free space
   3. upload     scp -O the archive and its checksum into ${HA_BASE}/images
   4. load       sha256sum -c, then gunzip | docker load; the tag must exist afterwards
@@ -22,11 +23,18 @@ Failures:
 
 Authentication: an SSH key in ssh-agent or at -KeyPath (default ~/.ssh/synology_deploy). No passwords anywhere.
 Docker on the NAS runs through "sudo -n" (see the SSH section of docs/deployment/synology.md) unless -NoSudo.
+Every NAS step is a /bin/sh script sent on ssh's standard input with LF line endings only (see nas-remote.ps1).
 
 .EXAMPLE
 .\deploy\synology\deploy.ps1 -NasHost nas-name.tailnet-name.ts.net -SshUser hadeploy -DryRun
 .EXAMPLE
 .\deploy\synology\deploy.ps1 -NasHost nas-name.tailnet-name.ts.net -SshUser hadeploy
+.EXAMPLE
+# Rerun with the archive already built for the current commit (no docker build):
+.\deploy\synology\deploy.ps1 -NasHost nas-name.tailnet-name.ts.net -SshUser hadeploy -SkipBuild
+.EXAMPLE
+# Rerun with the archive of another commit, e.g. after a commit that changed only these scripts:
+.\deploy\synology\deploy.ps1 -NasHost nas-name.tailnet-name.ts.net -SshUser hadeploy -SkipBuild -ImageTag 9222ddb9b5
 #>
 [CmdletBinding()]
 param(
@@ -39,6 +47,10 @@ param(
     [ValidateRange(30, 1800)] [int] $HealthTimeoutSeconds = 240,
     [ValidateRange(2, 10)] [int] $KeepImages = 3,
     [string] $ImageArchive,
+    # Reuse artifacts/synology/homeautomation-<tag>.tar.gz when it exists and its SHA-256 matches; else build as usual.
+    [switch] $SkipBuild,
+    # With -SkipBuild: the tag to reuse instead of the current commit's. Its archive must exist (it cannot be built).
+    [ValidatePattern('^[0-9a-f]{7,40}(-dirty)?$')] [string] $ImageTag,
     [switch] $NoSudo,
     [switch] $AllowDirty,
     [switch] $DryRun,
@@ -48,6 +60,9 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'nas-remote.ps1')
+if ($ImageTag -and -not $SkipBuild) { throw '-ImageTag is used with -SkipBuild.' }
+if ($ImageArchive -and $SkipBuild) { throw 'Use either -ImageArchive or -SkipBuild.' }
 
 $target = "$SshUser@$NasHost"
 $started = Get-Date
@@ -102,10 +117,8 @@ wait_ready() {
 "@
 
 function Invoke-Remote([string] $step, [string] $body) {
-    # sh -s reads the script from stdin. The body runs as a function with stdin from /dev/null, so commands such as
-    # "docker compose run" cannot swallow the rest of the script. The trailing comment line absorbs the CR that
-    # Windows PowerShell appends when piping text to a native command.
-    $script = ($prelude + "main() {`n" + $body.TrimEnd() + "`n}`nmain </dev/null`n#`n") -replace "`r`n", "`n"
+    # The one place that sends a NAS step: New-NasScript removes every CR, Invoke-NasProcess writes the bytes to ssh.
+    $script = New-NasScript $prelude $body
     if ($DryRun) {
         Write-Host "[dry run] $ssh -p $SshPort $target sh -s   (common prelude, then:)"
         $body.Trim().Replace("`r`n", "`n").Split("`n") | ForEach-Object { Write-Host "    $_" }
@@ -115,11 +128,10 @@ function Invoke-Remote([string] $step, [string] $body) {
         }
         return @()
     }
-    $lines = @($script | & $ssh @sshOptions -p $SshPort $target 'sh -s')
-    $code = $LASTEXITCODE
-    $lines | ForEach-Object { Write-Host "    $_" }
-    if ($code -ne 0) { throw [System.Exception]::new("Step '$step' failed on the NAS (exit $code).") }
-    return $lines
+    $result = Invoke-NasProcess $ssh ($sshOptions + @('-p', "$SshPort", $target, 'sh -s')) $script
+    $result.Lines | ForEach-Object { Write-Host "    $_" }
+    if ($result.ExitCode -ne 0) { throw [System.Exception]::new("Step '$step' failed on the NAS (exit $($result.ExitCode)).") }
+    return $result.Lines
 }
 
 function Get-Marker([object[]] $lines, [string] $name) {
@@ -135,14 +147,29 @@ if ($DryRun) {
 
 # 1. build ---------------------------------------------------------------------------------------------------------
 Write-Step 'build' 'image for linux/amd64'
-if ($ImageArchive) {
-    if (-not $DryRun -and -not (Test-Path -LiteralPath $ImageArchive)) { throw "Image archive not found: $ImageArchive" }
-    if ((Split-Path -Leaf $ImageArchive) -notmatch '^homeautomation-([0-9a-f]{7,40}(-dirty)?)\.tar\.gz$') {
+$reuse = $null
+if ($SkipBuild) {
+    $reuseTag = $ImageTag
+    if (-not $reuseTag) {
+        # The tag build-image.ps1 would use for this commit (its dry run builds nothing).
+        $reuseTag = (@(& (Join-Path $PSScriptRoot 'build-image.ps1') -AllowDirty:$AllowDirty -DryRun) |
+            Where-Object { $_ -is [pscustomobject] } | Select-Object -Last 1).Tag
+    }
+    $candidate = Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path "artifacts\synology\homeautomation-$reuseTag.tar.gz"
+    $problem = Test-ImageArchive $candidate
+    if (-not $problem) { $reuse = $candidate }
+    elseif ($ImageTag) { throw "Cannot reuse homeautomation:${ImageTag}: $problem. Build it from that commit, or leave out -ImageTag." }
+    else { Write-Host "-SkipBuild: $problem; building instead." }
+}
+if ($ImageArchive -or $reuse) {
+    $archive = if ($reuse) { $reuse } else { $ImageArchive }
+    if (-not $DryRun -and -not (Test-Path -LiteralPath $archive)) { throw "Image archive not found: $archive" }
+    if ((Split-Path -Leaf $archive) -notmatch '^homeautomation-([0-9a-f]{7,40}(-dirty)?)\.tar\.gz$') {
         throw 'The archive name must be homeautomation-<tag>.tar.gz as written by build-image.ps1.'
     }
     $tag = $Matches[1]
-    $archive = $ImageArchive
-    Write-Host "Using $archive"
+    if (-not $DryRun -and -not $reuse -and ($problem = Test-ImageArchive $archive)) { throw "Cannot use the archive: $problem." }
+    Write-Host "Using $archive (not rebuilt)"
 } else {
     $build = @(& (Join-Path $PSScriptRoot 'build-image.ps1') -AllowDirty:$AllowDirty -DryRun:$DryRun) |
         Where-Object { $_ -is [pscustomobject] } | Select-Object -Last 1

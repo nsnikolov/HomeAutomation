@@ -12,6 +12,7 @@ The files are in [deploy/synology/](../../deploy/synology/):
 | [build-image.ps1](../../deploy/synology/build-image.ps1) | On Windows: `docker build --platform linux/amd64` and `docker save` into `artifacts/synology/` with a SHA-256 checksum. |
 | [export-database.ps1](../../deploy/synology/export-database.ps1) | On Windows: the 0088 grant check, then `mysqldump` for the first transfer. |
 | [deploy.ps1](../../deploy/synology/deploy.ps1) | On Windows: a routine update over SSH, with a backup before the migration, a health check and automatic rollback of the app image. |
+| [nas-remote.ps1](../../deploy/synology/nas-remote.ps1) | Used by `deploy.ps1`: builds each NAS step as an LF-only `/bin/sh` script, sends it to ssh's standard input, and checks an image archive against its `.sha256`. |
 | [backup-mysql.sh](../../deploy/synology/backup-mysql.sh) | On the NAS: a daily dump for DSM Task Scheduler, kept for 14 days. `deploy.ps1` also runs it before each migration. |
 
 `artifacts/` (images, database exports) and every `.env` except the examples are ignored by Git. An export contains the whole database. Keep it on encrypted storage and delete it after the transfer.
@@ -266,6 +267,10 @@ The steps are build, preflight, upload (`scp -O`), checksum and `docker load`, a
 
 - **Migration fails.** The app is stopped, `HA_VERSION` returns to the previous tag, and the script names the backup taken just before. Migrations are never rolled back automatically (MySQL DDL commits statement by statement). Fix and rerun, or restore that backup (below) and start the previous version.
 - **Health check fails.** The previous image is started again without migrate and checked. The database keeps the new schema; the script names the backup in case the old version cannot work with it.
+
+To rerun without building again, add `-SkipBuild`. It reuses `artifacts\synology\homeautomation-<tag>.tar.gz` of the current commit when that archive exists and its SHA-256 matches the `.sha256` file; otherwise it builds as usual. Add `-ImageTag <tag>` to reuse the archive of another commit, for example after a commit that changed only these scripts or the documentation; that archive must exist and match.
+
+Every NAS step is a `/bin/sh` script sent on ssh's standard input with LF line endings only (`nas-remote.ps1`). Windows PowerShell 5.1 appends CRLF to text piped to a native command, so the scripts are written to ssh directly; the NAS shell rejects a carriage return with `$'\r': command not found`.
 
 Other parameters: `-KeyPath`, `-SshPort`, `-HaBase`, `-HealthTimeoutSeconds`, `-KeepImages`, `-ImageArchive <existing archive>`, `-NoSudo`, and `-AllowDirty` for test images tagged `-dirty`.
 

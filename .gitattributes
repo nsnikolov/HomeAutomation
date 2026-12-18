@@ -2,3 +2,9 @@
 *.sh text eol=lf
 deploy/synology/*.yaml text eol=lf
 deploy/synology/.env.synology.example text eol=lf
+# Everything the Synology NAS reads or runs is LF: /bin/sh rejects CR ($'\r': command not found).
+deploy/synology/mysql-init/** text eol=lf
+deploy/synology/*.env* text eol=lf
+# PowerShell scripts are CRLF for Windows PowerShell 5.1 (keep them ASCII, or UTF-8 with BOM if they need other characters).
+*.ps1 text eol=crlf
+*.psm1 text eol=crlf
