@@ -93,3 +93,4 @@ This index lists substantial Codex development prompts in sequence. Each linked 
 89. 2026-12-12 · [Пакетиране за Synology DS225+ (Container Manager), достъп през VPN, пренасяне на базата и ключовете](0089-synology-container-deployment.md)
 90. 2026-12-18 · [Drag-and-drop подреждане на плочките и групите в таблото](0090-dashboard-drag-and-drop-ordering.md)
 91. 2026-12-19 · [Поправка на deploy.ps1: CR в скриптовете към NAS-а, LF за файловете на NAS-а, -SkipBuild](0091-deploy-strip-cr-skipbuild.md)
+92. 2026-12-19 · [Нощна задача: тестове и CI, после останалите страници в новия стил](0092-overnight-tests-ci-page-restyle.md)
