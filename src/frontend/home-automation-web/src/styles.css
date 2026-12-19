@@ -123,6 +123,20 @@ h3 { font-size: .98rem; font-weight: 650; }
 .search { position: relative; display: flex; align-items: center; max-width: 100%; }
 .search svg { position: absolute; left: 10px; color: var(--muted); pointer-events: none; }
 .search input { padding-left: 34px; }
+/* Devices: search, type and the logical filters in one bar that wraps; captions sit inside each field's row. */
+.device-filters { align-items: center; gap: 8px 10px; margin-bottom: 18px; }
+.device-filters .search { flex: 1 1 220px; max-width: 320px; }
+.device-filters .search input { width: 100%; }
+.device-filters label:not(.search) { display: inline-flex; align-items: center; gap: 6px; font-size: .82rem; font-weight: 600; color: var(--muted); }
+.device-filters > .select-input, .device-filters label:not(.search) { flex: 0 0 auto; }
+.device-filters .select-input { min-height: 38px; width: auto; max-width: 190px; min-width: 0; font-size: .88rem; }
+.logical-toolbar { margin-bottom: 12px; }
+@media (max-width: 640px) {
+  .device-filters { display: grid; grid-template-columns: 1fr 1fr; align-items: end; }
+  .device-filters .search { grid-column: 1 / -1; max-width: none; }
+  .device-filters label:not(.search) { display: grid; gap: 2px; }
+  .device-filters .select-input { width: 100%; max-width: none; }
+}
 .input { padding: 8px 11px; color: #27384a; background: #fff; border: 1px solid #cdd7e1; border-radius: 8px; min-height: 39px; font: inherit; font-size: .86rem; }
 .select-input { padding-right: 22px; }
 .room { margin-bottom: 22px; }

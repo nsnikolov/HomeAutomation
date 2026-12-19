@@ -115,24 +115,26 @@ export function Devices({ property, devices }: { property: Property; devices?: D
   const destinations = managed.filter(item => item.id !== property.id && item.canManage)
   const logicalMatch = (logical.data?.devices ?? []).some(device => !device.archivedAt && logicalDeviceMatches(device, terms, roomName(device.roomId)))
   const nothing = devices && !devices.some(matches) && (terms.length === 0 || !logicalMatch)
+  // The search and type filter; with logical devices they share one wrapping filter bar with the logical filters.
+  const toolbar = <>
+    <label className="search"><Search size={17} aria-hidden /><Input type="search" placeholder="Search devices" aria-label="Search devices"
+      value={search} onChange={event => setSearch(event.target.value)} /></label>
+    <select className="input select-input" aria-label="Device type" value={kind} onChange={event => setKind(event.target.value)}>
+      <option value="">All device types</option>
+      {[...new Set((devices ?? []).map(device => device.kind))].map(item => <option key={item} value={item}>{humanize(item)}</option>)}
+    </select>
+  </>
 
   return <>
     <PageHeader title="Devices" description="Monitor device state, readings and available capabilities." />
-    <div className="filters">
-      <label className="search"><Search size={17} aria-hidden /><Input type="search" placeholder="Search devices" aria-label="Search devices"
-        value={search} onChange={event => setSearch(event.target.value)} /></label>
-      <select className="input select-input" aria-label="Device type" value={kind} onChange={event => setKind(event.target.value)}>
-        <option value="">All device types</option>
-        {[...new Set((devices ?? []).map(device => device.kind))].map(item => <option key={item} value={item}>{humanize(item)}</option>)}
-      </select>
-    </div>
+    {!logical.isSuccess && <div className="filters device-filters">{toolbar}</div>}
     {(!devices || rooms.isPending) && <p role="status">Loading devices…</p>}
     {rooms.isError && <p role="alert">Rooms could not be loaded.</p>}
+    {preferences.error && <p className="muted" role="alert">{preferences.error}</p>}
+    <LogicalDevices property={property} search={query} hardware={devices} toolbar={logical.isSuccess ? toolbar : undefined} />
+    <OtherPropertyDevices property={property} canManage={canManage} search={query} />
     {nothing && <Card className="placeholder" role="status">{terms.length ? `No matching devices for “${query.trim()}”.`
       : devices.length === 0 ? 'No devices in this property yet.' : 'No devices match your filters.'}</Card>}
-    {preferences.error && <p className="muted" role="alert">{preferences.error}</p>}
-    <LogicalDevices property={property} search={query} hardware={devices} />
-    <OtherPropertyDevices property={property} canManage={canManage} search={query} />
     {groups.map(room => {
       const items = (devices ?? []).filter(device => device.roomId === room.id)
       if (!items.some(matches)) return null

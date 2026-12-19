@@ -5,7 +5,8 @@ import type { AutomationEpisode, AutomationOverview, AutomationRun } from '../..
 import type { EnergyDay, EnergyReport } from '../../src/shared/energyReport'
 import type {
   DaikinDevice, DaikinState, DashboardGroup, DashboardReading, DashboardSnapshot, DashboardSource, Device, EwelinkDevice, EwelinkState,
-  GrowattState, InstallationValue, Property, Reading, TuyaDevice, TuyaReading, TuyaState,
+  GrowattState, HistoryBucket, InstallationValue, LogicalAssignment, LogicalDevice, LogicalDeviceList, LogicalHistory, PhysicalDeviceList, Property, PropertyManagementView,
+  Reading, TuyaDevice, TuyaReading, TuyaState,
 } from '../../src/shared/types'
 
 /** The clock of every test: Friday 18 December 2026, 12:00 in Sofia. */
@@ -221,3 +222,97 @@ export const automations = (): AutomationOverview => ({
     status: { phase: 'inactive', result: 'false', lastEvaluatedAt: ago(1), lastFiredAt: null },
   }],
 })
+
+// Devices: the provider devices of the property (state), its rooms and its logical devices.
+const providerDevice = (id: number, name: string, provider: string, kind: string, model: string, metric: Reading['metric'], unit: string | null,
+  number: number | null, patch: Partial<Device> = {}): Device => ({
+  id, roomId: null, name, kind, manufacturer: provider, model, connectivity: 'online', faultCode: null, lastContactAt: ago(3), quality: 'fresh',
+  provider, availability: 'online', availabilityBasis: 'recentReading', latestReadingAt: ago(3), availabilityWindowSeconds: 900,
+  endpoints: [{ id, name: 'Main', capabilities: [{ code: `${metric}Measurement`, access: 'readOnly' }],
+    measurements: [{ metric, unit, observedAt: ago(3), number, flag: null, code: null, quality: 'fresh' }] }],
+  ...patch,
+})
+export const rooms = [{ id: 1, name: 'Кухня' }, { id: 2, name: 'Стая 1' }, { id: 3, name: 'Мазе' }]
+export const stateDevices: Device[] = [
+  ...growattDevices,
+  providerDevice(11, 'Sturgel Kitchen', 'daikin', 'airConditioner', 'dx23', 'temperature', '°C', 21.5, { roomId: 1 }),
+  providerDevice(12, 'Room 1', 'daikin', 'airConditioner', 'dx4', 'temperature', '°C', 17, {
+    roomId: 2, connectivity: 'offline', availability: 'offline', availabilityBasis: 'providerOffline', quality: 'stale', lastContactAt: ago(180),
+  }),
+  providerDevice(13, 'Heatpump', 'daikin', 'heatPump', 'Altherma', 'leavingWaterTemperature', '°C', 38),
+  providerDevice(21, 'Inverter In', 'ewelink', 'smartSwitch', 'PSF-X67', 'activePower', 'W', 512),
+  providerDevice(22, 'Boiler', 'ewelink', 'smartSwitch', 'PSF-X67', 'activePower', 'W', 0),
+  providerDevice(32, 'Cellar sensor', 'tuya', 'sensor', 'Temperature Humidity Sensor', 'temperature', '°C', 9.6, {
+    roomId: 3, availability: 'stale', availabilityBasis: 'noRecentEvidence', quality: 'stale', lastContactAt: ago(95),
+  }),
+]
+const assignment = (id: number, deviceId: number, deviceName: string, provider: string, model: string, capabilities: string[]): LogicalAssignment => ({
+  id, channelKey: 'main', deviceId, deviceName, provider, manufacturer: provider, model, endpointId: null, endpointName: null,
+  validFrom: '1970-01-01T00:00:00Z', validTo: null, assignedBy: 'initialization', assignedAt: ago(20_000), reason: null, capabilities,
+})
+const logical = (id: number, name: string, kind: string, roomId: number | null, current: LogicalAssignment[], patch: Partial<LogicalDevice> = {}): LogicalDevice => ({
+  id, name, kind, roomId, description: null, createdAt: ago(20_000), updatedAt: ago(20_000), archivedAt: null, current, previous: [],
+  creation: 'initialized', metrics: current.length ? [{ channelKey: 'main', metric: 'temperature', unit: '°C', aggregation: 'gauge', current: true }] : [],
+  ...patch,
+})
+export const logicalDevices: LogicalDeviceList = {
+  canManage: true,
+  devices: [
+    logical(101, 'Growatt master', 'Inverter', null, [assignment(1001, 1, 'Growatt master', 'growatt', 'SPF 5000 ES', ['PvPowerMeasurement'])],
+      { metrics: [{ channelKey: 'main', metric: 'pvPower', unit: 'W', aggregation: 'gauge', current: true }] }),
+    logical(102, 'Кухня климатик', 'AirConditioner', 1, [assignment(1002, 11, 'Sturgel Kitchen', 'daikin', 'dx23', ['TemperatureMeasurement'])]),
+    logical(103, 'Стая 1 климатик', 'AirConditioner', 2, [assignment(1003, 12, 'Room 1', 'daikin', 'dx4', ['TemperatureMeasurement'])]),
+    logical(104, 'Бойлер', 'SmartSwitch', null, [assignment(1004, 22, 'Boiler', 'ewelink', 'PSF-X67', ['ActivePowerMeasurement'])], {
+      metrics: [{ channelKey: 'main', metric: 'activePower', unit: 'W', aggregation: 'gauge', current: true }],
+      previous: [{ ...assignment(1000, 24, 'Old boiler relay', 'ewelink', 'POWR3', ['ActivePowerMeasurement']), validTo: ago(30_000) }],
+    }),
+    logical(105, 'Мазе', 'Sensor', 3, [assignment(1005, 32, 'Cellar sensor', 'tuya', 'Temperature Humidity Sensor', ['TemperatureMeasurement'])]),
+    logical(106, 'Стар сензор', 'Sensor', null, [], { archivedAt: ago(40_000) }),
+  ],
+}
+export const physicalDevices: PhysicalDeviceList = {
+  canManage: true,
+  devices: [{
+    id: 21, name: 'Inverter In', provider: 'ewelink', manufacturer: 'eWeLink', model: 'PSF-X67', kind: 'SmartSwitch', roomId: null,
+    capabilities: ['ActivePowerMeasurement'], endpoints: [], requiresEndpoint: false, logicalDeviceId: null, logicalDeviceName: null,
+    logicalCreation: null, everAssigned: false,
+  }],
+}
+export const propertyManagement: PropertyManagementView = {
+  canCreate: false,
+  properties: [{ id: 1, name: property.name, description: null, timeZone: property.timeZone, role: 'Owner', canManage: true, canDelete: true,
+    rooms: 3, devices: 21, installations: 1, growattProfile: true }],
+}
+
+// History: hourly buckets of a logical device's measurement between `from` and `to` (a gap of three hours at night).
+export function logicalHistory(id: number, search: URLSearchParams): LogicalHistory {
+  const device = logicalDevices.devices.find(item => item.id === id) ?? logicalDevices.devices[0]
+  const metric = (search.get('metric') ?? 'temperature') as LogicalHistory['metric']
+  const resolution = (search.get('resolution') ?? 'hour') as LogicalHistory['resolution']
+  const to = Date.parse(search.get('to') ?? new Date(now).toISOString())
+  const from = Date.parse(search.get('from') ?? new Date(to - 86_400_000).toISOString())
+  const step = resolution === 'day' ? 86_400_000 : 3_600_000
+  const unit = metric === 'pvPower' || metric === 'activePower' ? 'W' : metric === 'humidity' ? '%' : '°C'
+  const buckets: HistoryBucket[] = []
+  for (let start = from, index = 0; start < to && index < 400; start += step, index += 1) {
+    const hour = new Date(start).getUTCHours()
+    const gap = resolution === 'hour' && hour >= 1 && hour < 4
+    const value = unit === 'W' ? Math.max(0, Math.round(1800 * Math.sin(((hour - 5) / 12) * Math.PI))) : 18 + Math.round(3 * Math.sin(hour / 4) * 10) / 10
+    buckets.push({
+      start: new Date(start).toISOString(), end: new Date(start + step).toISOString(), date: null, durationSeconds: step / 1000,
+      quality: gap ? 'noData' : 'complete', coverage: gap ? 0 : 1, coveredSeconds: gap ? 0 : step / 1000, sampleCount: gap ? 0 : 12,
+      minimum: gap ? null : value * 0.9, maximum: gap ? null : value * 1.1, average: gap ? null : value, mean: gap ? null : value,
+      firstObservedAt: null, lastObservedAt: null, lastValue: gap ? null : value, onSeconds: null, transitions: null,
+      energy: unit === 'W' && !gap ? { status: 'estimated', basis: 'powerIntegration', wh: value, positiveWh: value, negativeWh: 0 } : null,
+      provisional: start + step > now, flags: [],
+    })
+  }
+  const current = device.current[0]
+  return {
+    logicalDeviceId: device.id, name: device.name, channelKey: 'main', metric, unit, aggregation: 'gauge', resolution,
+    from: new Date(from).toISOString(), to: new Date(to).toISOString(), timeZone: property.timeZone, incompleteBelowCoverage: 0.9,
+    segments: current ? [{ assignmentId: current.id, deviceId: current.deviceId, deviceName: current.deviceName, endpointId: null,
+      from: current.validFrom, to: null, status: 'available', seriesId: 1, source: current.provider, alternativeSeriesIds: [] }] : [],
+    points: null, buckets, nextAfter: null,
+  }
+}

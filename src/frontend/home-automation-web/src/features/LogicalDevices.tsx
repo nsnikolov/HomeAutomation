@@ -1,5 +1,5 @@
 import { DateInput } from '../shared/DateInput'
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { api, LogicalApiError } from '../shared/api'
@@ -53,9 +53,12 @@ export const logicalDevicesKey = (property: number) => ['property', property, 'l
 
 /**
  * The logical devices of a property as compact rows. `hardware` is the property's provider devices (already loaded by the Devices
- * page); it gives each row the status and freshness of its current hardware. Without it rows show no status.
+ * page); it gives each row the status and freshness of its current hardware. Without it rows show no status. `toolbar` (the page's search
+ * and type filter) joins the logical filters in one wrapping filter bar above the tabs.
  */
-export function LogicalDevices({ property, search = '', hardware: providerDevices }: { property: Property; search?: string; hardware?: Device[] }) {
+export function LogicalDevices({ property, search = '', hardware: providerDevices, toolbar }: {
+  property: Property; search?: string; hardware?: Device[]; toolbar?: ReactNode
+}) {
   const client = useQueryClient()
   const key = logicalDevicesKey(property.id)
   const terms = searchTerms(search)
@@ -98,12 +101,38 @@ export function LogicalDevices({ property, search = '', hardware: providerDevice
   const providerOptions = [...new Set(devices.flatMap(device => [...device.current, ...device.previous].map(item => item.provider)))].sort()
   const setFilter = <K extends keyof Filters>(name: K, value: Filters[K]) => setFilters(current => ({ ...current, [name]: value }))
 
+  const logicalFilters = <>
+        <label>Room<select className="input select-input" value={filters.room} onChange={event => setFilter('room', event.target.value)}>
+          <option value="">All rooms</option>
+          {roomList.map(room => <option key={room.id} value={room.id}>{room.name}</option>)}
+        </select></label>
+        <label>Provider<select className="input select-input" value={filters.provider} onChange={event => setFilter('provider', event.target.value)}>
+          <option value="">All providers</option>
+          {providerOptions.map(item => <option key={item} value={item}>{providerName(item)}</option>)}
+        </select></label>
+        <label>Kind<select className="input select-input" value={filters.kind} onChange={event => setFilter('kind', event.target.value)}>
+          <option value="">All kinds</option>
+          {[...new Set(devices.map(device => device.kind))].sort().map(item => <option key={item} value={item}>{kindLabel(item)}</option>)}
+        </select></label>
+        <label>Assignment<select className="input select-input" value={filters.status}
+          onChange={event => setFilter('status', event.target.value as Filters['status'])}>
+          <option value="all">Any</option><option value="assigned">With a device</option><option value="unassigned">Without a device</option>
+        </select></label>
+        <label>Status<select className="input select-input" value={filters.lifecycle}
+          onChange={event => setFilter('lifecycle', event.target.value as Filters['lifecycle'])}>
+          <option value="active">Active</option><option value="archived">Archived</option>
+        </select></label>
+  </>
   return <section className="room" aria-labelledby="logical-devices-heading">
+    {toolbar && <div className="filters device-filters" role="group" aria-label="Filter devices">
+      {toolbar}
+      {tab === 'logical' && devices.length > 0 && logicalFilters}
+    </div>}
     <h2 id="logical-devices-heading">Logical devices</h2>
     <p className="muted">A logical device keeps one identity and one history while its physical hardware is replaced. New hardware gets an
       automatic identity once the property uses logical devices; you decide whether it is new equipment or a replacement.</p>
     {notice && <p role="status">{notice}</p>}
-    <div className="monitor-actions">
+    <div className="monitor-actions logical-toolbar">
       {/* Only the tabs are in the tablist (ARIA: a tablist owns tabs only); the create button sits beside it. */}
       <div className="monitor-actions" role="tablist" aria-label="Device management views">
         <Button type="button" role="tab" aria-selected={tab === 'logical'} variant={tab === 'logical' ? 'default' : 'outline'}
@@ -128,27 +157,8 @@ export function LogicalDevices({ property, search = '', hardware: providerDevice
       }} />}
 
     {tab === 'logical' && <>
-      {devices.length > 0 && <div className="monitor-actions" role="group" aria-label="Filter logical devices">
-        <label>Room<select className="input select-input" value={filters.room} onChange={event => setFilter('room', event.target.value)}>
-          <option value="">All rooms</option>
-          {roomList.map(room => <option key={room.id} value={room.id}>{room.name}</option>)}
-        </select></label>
-        <label>Provider<select className="input select-input" value={filters.provider} onChange={event => setFilter('provider', event.target.value)}>
-          <option value="">All providers</option>
-          {providerOptions.map(item => <option key={item} value={item}>{providerName(item)}</option>)}
-        </select></label>
-        <label>Kind<select className="input select-input" value={filters.kind} onChange={event => setFilter('kind', event.target.value)}>
-          <option value="">All kinds</option>
-          {[...new Set(devices.map(device => device.kind))].sort().map(item => <option key={item} value={item}>{kindLabel(item)}</option>)}
-        </select></label>
-        <label>Assignment<select className="input select-input" value={filters.status}
-          onChange={event => setFilter('status', event.target.value as Filters['status'])}>
-          <option value="all">Any</option><option value="assigned">With a device</option><option value="unassigned">Without a device</option>
-        </select></label>
-        <label>Status<select className="input select-input" value={filters.lifecycle}
-          onChange={event => setFilter('lifecycle', event.target.value as Filters['lifecycle'])}>
-          <option value="active">Active</option><option value="archived">Archived</option>
-        </select></label>
+      {!toolbar && devices.length > 0 && <div className="monitor-actions" role="group" aria-label="Filter logical devices">
+        {logicalFilters}
       </div>}
       {devices.length === 0 && <Card className="placeholder"><p className="muted">No logical devices yet. Create one, or ask an administrator to
         initialize the existing devices with the documented command. New hardware is then covered automatically.</p></Card>}
