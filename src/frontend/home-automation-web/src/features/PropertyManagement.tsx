@@ -36,7 +36,7 @@ export function PropertyManagement({ current }: { current: Property }) {
 
   return <section aria-labelledby="properties-heading" className="room">
     <div className="card-heading">
-      <h2 id="properties-heading">Properties</h2>
+      <h3 id="properties-heading">Properties</h3>
       {canCreate && !creating && <Button variant="outline" type="button" onClick={() => { setCreating(true); setNotice('') }}>Add property</Button>}
     </div>
     {notice && <p role="status">{notice}</p>}
@@ -56,8 +56,8 @@ export function PropertyManagement({ current }: { current: Property }) {
           }} />
           : <div className="management-row">
             <div>
-              <h3>{item.id === current.id ? item.name : <Link to={`/properties/${item.id}/settings`}>{item.name}</Link>}
-                {' '}{item.id === current.id && <Badge>Active property</Badge>}</h3>
+              <h4>{item.id === current.id ? item.name : <Link to={`/properties/${item.id}/settings`}>{item.name}</Link>}
+                {' '}{item.id === current.id && <Badge>Active property</Badge>}</h4>
               {item.description && <p className="muted">{item.description}</p>}
               <dl>
                 <div><dt>Rooms</dt><dd>{item.rooms}</dd></div>
@@ -182,7 +182,7 @@ export function RoomManagement({ property }: { property: Property }) {
 
   return <section aria-labelledby="rooms-heading" className="room">
     <div className="card-heading">
-      <h2 id="rooms-heading">Rooms in {property.name}</h2>
+      <h3 id="rooms-heading">Rooms in {property.name}</h3>
       {canManage && editing !== 'new' && <Button variant="outline" type="button" onClick={() => { setEditing('new'); setNotice('') }}>Add room</Button>}
     </div>
     {notice && <p role="status">{notice}</p>}
@@ -197,7 +197,7 @@ export function RoomManagement({ property }: { property: Property }) {
           ? <RoomForm property={property.id} room={room} onCancel={() => setEditing(null)}
             onSaved={async name => { setEditing(null); await refresh(); setNotice(`${name} was saved.`) }} />
           : <div className="management-row">
-            <div><h3>{room.name}</h3>{room.description && <p className="muted">{room.description}</p>}
+            <div><h4>{room.name}</h4>{room.description && <p className="muted">{room.description}</p>}
               <p className="muted">{plural(room.devices, 'device')}</p></div>
             {canManage && <ActionMenu label={`Actions for ${room.name}`} items={[
               { label: 'Edit room', onSelect: () => setEditing(room.id) },

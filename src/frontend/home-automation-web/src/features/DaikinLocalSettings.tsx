@@ -90,7 +90,7 @@ function DaikinLocalForm({ property, settings, refresh }: { property: number; se
   }
 
   return <Card className="daikin-local-settings" aria-labelledby={id}>
-    <h2 id={id}>Daikin локално (LAN)</h2>
+    <h3 id={id}>Daikin локално (LAN)</h3>
     <p className="muted">Само четене по локалната мрежа за климатиците с класическото API; ONECTA остава резервен източник. Адресите са
       обикновени настройки, не тайни.</p>
     {settings.disabledByInstallation && <p className="notice" role="note">

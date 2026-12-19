@@ -161,11 +161,33 @@ public sealed class PropertyManagementStore(Database database, ConfigurationVaul
     {
         await using var db = await database.OpenAsync(ct);
         if (await RoleAsync(db, null, property, user, ct) is null) return null;
-        return (await db.QueryAsync<RoomView>(Query("""
-            SELECT r.id AS Id, r.name AS Name, r.description AS Description,
-                   CAST((SELECT COUNT(*) FROM devices d WHERE d.property_id=r.property_id AND d.room_id=r.id AND d.retired_at_utc IS NULL) AS SIGNED) AS Devices
-            FROM rooms r WHERE r.property_id=@property ORDER BY r.name, r.id
-            """, ct, new { property }))).ToList();
+        var rooms = (await db.QueryAsync<(long Id, string Name, string? Description)>(Query(
+            "SELECT id, name, description FROM rooms WHERE property_id=@property ORDER BY name, id", ct, new { property }))).ToList();
+        // A room holds a current device placed there directly (Devices → Change room…) or an active logical device placed there
+        // (its room in the logical device editor). A logical device counts through its current hardware, so a device placed both
+        // ways is counted once; one without hardware counts by itself. Room deletion clears both, so the count matches its impact.
+        var members = new Dictionary<long, HashSet<string>>();
+        void Add(long room, string member)
+        {
+            if (!members.TryGetValue(room, out var set)) members[room] = set = [];
+            set.Add(member);
+        }
+        foreach (var (room, device) in await db.QueryAsync<(long, long)>(Query("""
+            SELECT room_id, id FROM devices WHERE property_id=@property AND room_id IS NOT NULL AND retired_at_utc IS NULL
+            """, ct, new { property })))
+            Add(room, $"d{device}");
+        var tables = await TablesAsync(db, null, ct);
+        if (tables.Contains("logical_devices") && tables.Contains("logical_device_assignments"))
+            foreach (var (room, logical, device) in await db.QueryAsync<(long, long, long?)>(Query("""
+                SELECT l.room_id, l.id,
+                       (SELECT MIN(a.device_id) FROM logical_device_assignments a
+                        JOIN devices d ON d.property_id=a.property_id AND d.id=a.device_id AND d.retired_at_utc IS NULL
+                        WHERE a.property_id=l.property_id AND a.logical_device_id=l.id AND a.valid_to_utc IS NULL)
+                FROM logical_devices l WHERE l.property_id=@property AND l.room_id IS NOT NULL AND l.archived_at_utc IS NULL
+                """, ct, new { property })))
+                Add(room, device is { } current ? $"d{current}" : $"l{logical}");
+        return rooms.Select(room => new RoomView(room.Id, room.Name, room.Description,
+            members.TryGetValue(room.Id, out var set) ? set.Count : 0)).ToList();
     }
 
     public async Task<ManagementResult> CreateRoomAsync(string user, long property, RoomRequest request, CancellationToken ct)

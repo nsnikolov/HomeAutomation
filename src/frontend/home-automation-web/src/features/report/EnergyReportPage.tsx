@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { BatteryCharging, ChevronLeft, ChevronRight, Euro, Flame, Gauge, House, Info, ShieldCheck, Sun, UtilityPole } from 'lucide-react'
+import { useEffect, useRef } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { BatteryCharging, ChevronLeft, ChevronRight, Euro, Flame, Gauge, House, Info, Settings, ShieldCheck, Sun, UtilityPole } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import { useSearchParams } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { DateInput } from '../../shared/DateInput'
 import { PageHeader } from '../../shared/PageHeader'
@@ -10,10 +10,9 @@ import { ViewToggle } from '../../shared/ViewToggle'
 import { formatCalendarDate, formatDateTime } from '../../shared/dates'
 import {
   decimal, energyReportApi, EnergyReportError, euro, kwhText, type EnergyAmount, type EnergyCheck, type EnergyDay, type EnergyReport,
-  type EnergyReportSettings,
 } from '../../shared/energyReport'
 import type { Property } from '../../shared/types'
-import { Button, Card, Input } from '../../shared/ui'
+import { Button, Card } from '../../shared/ui'
 import { useNotificationReads } from '../alerts/NotificationCenter'
 import { deviceLabel } from '../../shared/deviceLabels'
 import { gridIndependenceFormula, gridIndependenceLabel, solarShareFormula, solarShareLabel } from '../../shared/energyShares'
@@ -121,7 +120,8 @@ export function EnergyReportPage({ property }: { property: Property }) {
         : 'Отчетът не може да се зареди.'}</p></Card>
         : report.data.days.length === 0 ? <Card className="placeholder"><p className="muted">Няма данни за този период.</p></Card>
           : <ReportBody report={report.data} property={property} />}
-    {data?.canEdit && <ReportSettings property={property} settings={data.settings} />}
+    {data?.canEdit && <p className="report-settings-link"><Link to={`/properties/${property.id}/settings#report`}>
+      <Settings size={15} aria-hidden /> Настройки на отчета: цена на kWh и часове на резюметата</Link></p>}
   </section>
 }
 
@@ -201,35 +201,5 @@ function Devices({ day }: { day: EnergyDay }) {
   </Card>
 }
 
-const days = ['Понеделник', 'Вторник', 'Сряда', 'Четвъртък', 'Петък', 'Събота', 'Неделя']
 
 /** Owner and Admin: the grid tariff and when the summaries are sent. */
-function ReportSettings({ property, settings }: { property: Property; settings: EnergyReportSettings }) {
-  const client = useQueryClient()
-  const [draft, setDraft] = useState(settings)
-  const [price, setPrice] = useState(settings.gridPricePerKwh != null ? String(settings.gridPricePerKwh) : '')
-  const save = useMutation({
-    mutationFn: () => energyReportApi.saveSettings(property.id, { ...draft, gridPricePerKwh: price.trim() === '' ? null : Number(price.replace(',', '.')) }),
-    onSuccess: () => client.invalidateQueries({ queryKey: ['property', property.id, 'energy-report'] }),
-  })
-  const update = (patch: Partial<EnergyReportSettings>) => setDraft(current => ({ ...current, ...patch }))
-  return <Card className="report-settings" aria-label="Настройки на отчета">
-    <h2>Настройки на отчета</h2>
-    <div className="rule-fields">
-      <label>Цена на kWh от мрежата (€)<Input inputMode="decimal" value={price} placeholder="например 0,25" onChange={event => setPrice(event.target.value)} /></label>
-      <p className="muted wide">Една тарифа за всички часове. Цената на вноса и „спестено от солар“ са приблизителни.</p>
-      <label className="check"><input type="checkbox" checked={draft.dailyEnabled} onChange={event => update({ dailyEnabled: event.target.checked })} />
-        Дневно резюме за вчера</label>
-      <label>Час (чч:мм)<Input value={draft.dailyTime} maxLength={5} onChange={event => update({ dailyTime: event.target.value })} /></label>
-      <label className="check"><input type="checkbox" checked={draft.weeklyEnabled} onChange={event => update({ weeklyEnabled: event.target.checked })} />
-        Седмично резюме за миналата седмица</label>
-      <label>Ден<select className="input select-input" value={draft.weeklyDay} onChange={event => update({ weeklyDay: Number(event.target.value) })}>
-        {days.map((day, index) => <option key={day} value={index + 1}>{day}</option>)}</select></label>
-      <label>Час (чч:мм)<Input value={draft.weeklyTime} maxLength={5} onChange={event => update({ weeklyTime: event.target.value })} /></label>
-      <p className="muted wide">Резюметата отиват в камбанката и по включените канали за известия (в браузъра и push), по местно време на имота.</p>
-    </div>
-    {save.isError && <p className="form-error" role="alert">{save.error instanceof EnergyReportError ? save.error.message : 'Настройките не бяха запазени.'}</p>}
-    {save.isSuccess && <p role="status" className="muted">Настройките са запазени.</p>}
-    <Button disabled={save.isPending} onClick={() => save.mutate()}>Запази настройките</Button>
-  </Card>
-}

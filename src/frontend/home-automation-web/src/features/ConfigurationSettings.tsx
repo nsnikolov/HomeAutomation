@@ -1,4 +1,7 @@
 import { PageHeader } from '../shared/PageHeader'
+import { ChartColumn, DoorOpen, House, Plug, Zap, type LucideIcon } from 'lucide-react'
+import type { ReactNode } from 'react'
+import { ReportSettingsSection } from './report/ReportSettings'
 import { AutomationSettings } from './automations/AutomationSettings'
 import { DaikinLocalSettings } from './DaikinLocalSettings'
 import { useId, useState, type FormEvent } from 'react'
@@ -16,17 +19,40 @@ const fieldNames: Record<string, string> = {
   appSecret: 'App secret', accessId: 'Access ID', accessSecret: 'Access secret', userId: 'Linked user ID',
 }
 
+/** The sections of Settings, in page order; each has an anchor (`#report` is linked from the report page). */
+const sections: readonly { id: string; title: string; icon: LucideIcon }[] = [
+  { id: 'property', title: 'Имот', icon: House },
+  { id: 'rooms', title: 'Стаи', icon: DoorOpen },
+  { id: 'automations', title: 'Автоматизации', icon: Zap },
+  { id: 'report', title: 'Отчет', icon: ChartColumn },
+  { id: 'providers', title: 'Доставчици', icon: Plug },
+]
+
+function SettingsSection({ id, children }: { id: string; children: ReactNode }) {
+  const { title, icon: Icon } = sections.find(item => item.id === id)!
+  return <section id={id} className="settings-section" aria-labelledby={`${id}-section`}>
+    <h2 id={`${id}-section`} className="settings-section-title"><span className="settings-section-icon" aria-hidden><Icon size={18} /></span>{title}</h2>
+    {children}
+  </section>
+}
+
 export function ConfigurationSettings({ property }: { property: Property }) {
   return <>
     <PageHeader title="Settings" />
-    <PropertyManagement current={property} />
-    <RoomManagement property={property} />
-    <AutomationSettings property={property} />
-    <DaikinLocalSettings property={property} />
-    <h2>Provider configuration</h2>
-    <p className="muted">Vault settings take effect after restart for providers configured to use the vault.</p>
-    <ConfigurationScope property={property.id} title={property.name} />
-    <ConfigurationScope property={null} title="Global configuration" />
+    <nav className="settings-nav" aria-label="Settings sections">
+      {sections.map(({ id, title, icon: Icon }) => <a key={id} href={`#${id}`}><Icon size={15} aria-hidden />{title}</a>)}
+    </nav>
+    <SettingsSection id="property"><PropertyManagement current={property} /></SettingsSection>
+    <SettingsSection id="rooms"><RoomManagement property={property} /></SettingsSection>
+    <SettingsSection id="automations"><AutomationSettings property={property} /></SettingsSection>
+    <SettingsSection id="report"><ReportSettingsSection property={property} /></SettingsSection>
+    <SettingsSection id="providers">
+      <DaikinLocalSettings property={property} />
+      <h3>Provider configuration</h3>
+      <p className="muted">Vault settings take effect after restart for providers configured to use the vault.</p>
+      <ConfigurationScope property={property.id} title={property.name} />
+      <ConfigurationScope property={null} title="Global configuration" />
+    </SettingsSection>
   </>
 }
 
@@ -45,8 +71,8 @@ function ConfigurationScope({ property, title }: { property: number | null; titl
     {' '}<Button variant="outline" onClick={() => void query.refetch()}>Retry</Button>
   </p>
   const { canEdit, keyAvailable, providers, requiresHttps } = query.data
-  return <section>
-    <h2>{title}</h2>
+  return <section className="settings-scope">
+    <h3>{title}</h3>
     {requiresHttps && <p className="notice">Open Settings over HTTPS to edit.</p>}
     {canEdit && !keyAvailable && <p className="notice">Credential replacement requires an available external encryption key.</p>}
     <div className="monitor-grid monitor-grid-widgets">
@@ -114,7 +140,7 @@ function ProviderSettings({ profile, property, canEdit, keyAvailable, refresh }:
   }
 
   return <Card className="monitor-grid-item" aria-labelledby={id}>
-    <h3 id={id}>{name}</h3>
+    <h4 id={id}>{name}</h4>
     <Badge>{status}</Badge>
     {global && <dl className="device-readings" aria-label={`${name} installation-wide profile`}>
       {[...Object.entries(global.identifiers), ...Object.entries(global.credentials)].map(([field, present]) => <div key={field}>

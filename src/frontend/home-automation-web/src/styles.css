@@ -35,10 +35,11 @@
 * { box-sizing: border-box; }
 button, select { cursor: pointer; }
 :focus-visible { outline: 2px solid #117d68; outline-offset: 3px; }
-h1, h2, h3, p { margin: 0; }
+h1, h2, h3, h4, p { margin: 0; }
 h1 { font-size: clamp(1.8rem, 4vw, 2.4rem); line-height: 1.12; font-weight: 700; letter-spacing: -.04em; }
 h2 { font-size: 1.05rem; font-weight: 650; letter-spacing: -.015em; }
 h3 { font-size: .98rem; font-weight: 650; }
+h4 { font-size: .94rem; font-weight: 650; }
 .muted { color: var(--muted); }
 
 .shell { min-height: 100vh; display: grid; grid-template-columns: 224px minmax(0, 1fr); }
@@ -943,3 +944,18 @@ h3 { font-size: .98rem; font-weight: 650; }
   .device-row-status { justify-self: start; }
   .logical-row > p.muted, .logical-row-details { margin-left: 0; }
 }
+
+/* Settings: one section per topic, each with an icon, and a menu of the sections at the top. */
+.settings-nav { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 18px; }
+.settings-nav a { display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border: 1px solid var(--border); border-radius: 999px;
+  background: #fff; color: #27384a; font-size: .84rem; font-weight: 600; text-decoration: none; }
+.settings-nav a:hover { border-color: #117d68; color: #0b5e4e; }
+.settings-section { display: grid; gap: 12px; margin-bottom: 26px; scroll-margin-top: 16px; }
+.settings-section-title { display: flex; align-items: center; gap: 10px; padding-bottom: 8px; border-bottom: 1px solid var(--border); font-size: 1.15rem; }
+.settings-section-icon { display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; background: #e3f5eb; color: #08644d; }
+.settings-section > .room, .settings-section .placeholder { margin: 0; }
+.settings-scope { display: grid; gap: 10px; }
+.report-settings-link { margin: 14px 0; }
+.report-settings-link a { display: inline-flex; align-items: center; gap: 6px; color: #0b5e4e; font-weight: 600; }
+.settings-section .automation-settings, .settings-section .report-settings, .settings-section .daikin-local-settings {
+  display: grid; gap: 10px; margin: 0; padding: 16px; }

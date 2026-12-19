@@ -6,6 +6,7 @@ import { alertsApi } from '../../shared/alerts'
 import { energyReportApi, type EnergyDay, type EnergyReport } from '../../shared/energyReport'
 import { notificationLink } from '../alerts/NotificationCenter'
 import { EnergyReportPage, localToday } from './EnergyReportPage'
+import { ReportSettingsSection } from './ReportSettings'
 
 const property = { id: 1, name: 'Countryside House', timeZone: 'Europe/Sofia' }
 
@@ -85,13 +86,19 @@ it('switches to the week with a chart and a table by day, and moves between peri
   await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('date=2026-11-25'))
 })
 
-it('saves the tariff and the summary schedule, and marks the summary notification read', async () => {
+it('links to the report settings in Settings, saves them there, and marks the summary notification read', async () => {
   vi.spyOn(energyReportApi, 'report').mockResolvedValue(report({ settings: { ...report().settings, gridPricePerKwh: null } }))
   const save = vi.spyOn(energyReportApi, 'saveSettings').mockResolvedValue(undefined)
   const read = vi.spyOn(alertsApi, 'markRead').mockResolvedValue({ changed: 1 })
   show('/properties/1/report?date=2026-11-30&notification=41')
   await waitFor(() => expect(read).toHaveBeenCalledWith({ ids: [41] }))
   await waitFor(() => expect(screen.getByTestId('location')).not.toHaveTextContent('notification'))
+  // The form lives in Settings → Отчет; the report page only links there.
+  expect(screen.queryByRole('region', { name: 'Настройки на отчета' })).not.toBeInTheDocument()
+  expect(await screen.findByRole('link', { name: /Настройки на отчета/ })).toHaveAttribute('href', '/properties/1/settings#report')
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(<QueryClientProvider client={client}><MemoryRouter><ReportSettingsSection property={property} /></MemoryRouter></QueryClientProvider>)
   const settings = await screen.findByRole('region', { name: 'Настройки на отчета' })
   fireEvent.change(within(settings).getByLabelText('Цена на kWh от мрежата (€)'), { target: { value: '0,27' } })
   fireEvent.click(within(settings).getByLabelText('Седмично резюме за миналата седмица'))
@@ -103,8 +110,13 @@ it('hides the settings from viewers, explains a missing migration, and links sum
   vi.spyOn(energyReportApi, 'report').mockResolvedValue(report({ canEdit: false }))
   const view = show('/properties/1/report?date=2026-11-30')
   await screen.findByRole('region', { name: 'Солар произведено' })
-  expect(screen.queryByRole('region', { name: 'Настройки на отчета' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('link', { name: /Настройки на отчета/ })).not.toBeInTheDocument()
   view.unmount()
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const settings = render(<QueryClientProvider client={client}><MemoryRouter><ReportSettingsSection property={property} /></MemoryRouter></QueryClientProvider>)
+  expect(await screen.findByText('Само собственик или администратор на имота може да променя настройките на отчета.')).toBeInTheDocument()
+  expect(screen.queryByRole('region', { name: 'Настройки на отчета' })).not.toBeInTheDocument()
+  settings.unmount()
   expect(notificationLink({ id: 5, propertyId: 1, incidentId: null, link: '/properties/1/report?date=2026-11-30' }, true))
     .toBe('/properties/1/report?date=2026-11-30&notification=5')
   expect(notificationLink({ id: 5, propertyId: 1, incidentId: 8 }, true)).toBe('/properties/1/alerts?incident=8&notification=5')

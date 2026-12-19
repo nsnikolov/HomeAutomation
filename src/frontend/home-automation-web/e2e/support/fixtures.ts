@@ -234,6 +234,8 @@ const providerDevice = (id: number, name: string, provider: string, kind: string
   ...patch,
 })
 export const rooms = [{ id: 1, name: 'Кухня' }, { id: 2, name: 'Стая 1' }, { id: 3, name: 'Мазе' }]
+// Settings → Стаи: each room holds one logical device (Кухня климатик, Стая 1 климатик, Мазе).
+export const managedRooms = rooms.map(room => ({ ...room, description: null, devices: 1 }))
 export const stateDevices: Device[] = [
   ...growattDevices,
   providerDevice(11, 'Sturgel Kitchen', 'daikin', 'airConditioner', 'dx23', 'temperature', '°C', 21.5, { roomId: 1 }),

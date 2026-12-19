@@ -156,7 +156,26 @@ public sealed class PropertyManagementMySqlTests
                 INSERT INTO logical_devices(property_id,name,kind,room_id,created_at_utc,updated_at_utc,creation)
                 VALUES(@Property,'Attic power','SmartSwitch',@loft,@now,@now,'manual'); SELECT LAST_INSERT_ID();
                 """, new { f.Property, loft, now = Now.UtcDateTime });
-        Assert.Equal(1, (await store.RoomsAsync(f.Viewer, f.Property, default))!.Single(room => room.Id == loft).Devices);
+        // A logical device without hardware counts by itself.
+        Assert.Equal(2, (await store.RoomsAsync(f.Viewer, f.Property, default))!.Single(room => room.Id == loft).Devices);
+        await using (var db = await f.Admin.OpenAsync(default))
+        {
+            // Through its current hardware it is the device already in the room: counted once.
+            await db.ExecuteAsync("""
+                INSERT INTO logical_device_assignments(property_id,logical_device_id,channel_key,device_id,valid_from_utc,assigned_by,assigned_at_utc)
+                VALUES(@Property,@logical,'main',@device,@now,'test',@now)
+                """, new { f.Property, logical, device, now = Now.UtcDateTime });
+            // Logical devices placed in a room count there although their hardware has no room; archived ones do not count.
+            await db.ExecuteAsync("""
+                INSERT INTO logical_devices(property_id,name,kind,room_id,created_at_utc,updated_at_utc,creation)
+                VALUES(@Property,'Cellar sensor','Sensor',@cellar,@now,@now,'manual'),
+                      (@Property,'Old cellar sensor','Sensor',@cellar,@now,@now,'manual');
+                UPDATE logical_devices SET archived_at_utc=@now WHERE property_id=@Property AND name='Old cellar sensor';
+                """, new { f.Property, cellar, now = Now.UtcDateTime });
+        }
+        var counted = (await store.RoomsAsync(f.Viewer, f.Property, default))!;
+        Assert.Equal(1, counted.Single(room => room.Id == loft).Devices);
+        Assert.Equal(1, counted.Single(room => room.Id == cellar).Devices);
 
         var samples = await SampleCountAsync(f, f.Property);
         Assert.Equal(ManagementStatus.Forbidden, (await store.DeleteRoomAsync(f.Viewer, f.Property, loft, default)).Status);

@@ -32,7 +32,7 @@ export function withDefaults(api: MockApi) {
     .get(new RegExp(`^/properties/${id}/logical-devices/(\\d+)/history$`), request =>
       data.logicalHistory(Number(request.path.split('/')[4]), request.search))
     .get(`/properties/${id}/transferable-devices`, [])
-    .get(`/properties/${id}/room-management`, [])
+    .get(`/properties/${id}/room-management`, data.managedRooms)
     .get(new RegExp(`^/properties/${id}/energy-report$`), request =>
       request.search.get('period') === 'week' ? data.reportWeek() : data.reportDay(request.search.get('date') ?? '2026-12-17'))
     .get(`/properties/${id}/incidents`, request => request.search.get('status') === 'active' ? data.incidents

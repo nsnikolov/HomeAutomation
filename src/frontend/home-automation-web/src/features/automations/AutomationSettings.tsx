@@ -19,8 +19,8 @@ export function AutomationSettings({ property }: { property: Property }) {
     retry: false })
   if (!overview.data) return null
   const { settings, isOwner } = overview.data
+  // The Settings section heading names it; the card keeps its accessible name.
   return <Card className="automation-settings" aria-label="Автоматизации">
-    <h2>Автоматизации</h2>
     <AutomationStatus property={property} overview={overview.data} />
     <label className="check">
       <input type="checkbox" role="switch" checked={settings.live} disabled={!isOwner} aria-describedby="automation-live-help"

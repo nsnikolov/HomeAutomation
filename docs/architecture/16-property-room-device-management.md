@@ -43,6 +43,8 @@ Rooms are optional. `GET/POST /properties/{id}/room-management`, `PUT/DELETE /ro
 
 Deleting a room clears every reference in one transaction, then deletes the row. The references live in `devices`, `logical_devices`, `daikin_devices`, `ewelink_devices` and `tuya_devices`. Devices stay in the property with bindings, state, telemetry, alerts and audit. This needs **`DELETE` on `rooms`** for the runtime account. Without it the API returns 503 with that explanation and rolls the clearing back.
 
+A room's device count (Settings → Стаи and the deletion dialog) counts current devices placed in the room directly and active logical devices placed in it. A logical device counts through its current hardware, so a device placed both ways counts once. A logical device without hardware counts by itself. Archived logical devices and retired devices do not count (prompt 0092, point 8).
+
 `TelemetryWriter` copies the provider room into `devices.room_id` on each sync, so room changes are written to both the provider row and the device row.
 
 ## One-time room-assignment clearing
