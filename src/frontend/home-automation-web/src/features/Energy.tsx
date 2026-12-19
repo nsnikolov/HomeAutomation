@@ -1,7 +1,9 @@
 import { PageHeader } from '../shared/PageHeader'
 import { formatDayTime, formatTime } from '../shared/dates'
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { useQueries } from '@tanstack/react-query'
+import { Link } from 'react-router'
+import { BatteryCharging, ChartColumn, PlugZap, Sun } from 'lucide-react'
 import { Area, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { api } from '../shared/api'
 import type { Metric, Point, Property, PropertyState } from '../shared/types'
@@ -44,6 +46,44 @@ export function sumSeries(series: Point[][], toleranceSeconds: number): Point[] 
   }
   return result
 }
+/** Energy of one recorded power series over a window: the trapezoid between consecutive readings, skipping gaps as the chart does. */
+export type PowerEnergy = { wh: number; positiveWh: number; negativeWh: number; coveredSeconds: number; windowSeconds: number; coverage: number }
+
+/**
+ * Integrates recorded power (W) into energy (Wh) over [from, to]. Two readings further apart than 2.2 × the poll cadence are a gap,
+ * as in {@link mergeHistory}, and add nothing. Positive and negative power are kept apart (battery charge and discharge).
+ */
+export function energyOf(points: Point[], cadenceSeconds: number, from: number, to: number): PowerEnergy {
+  const sorted = points
+    .map(point => ({ time: Date.parse(point.observedAt), watts: point.number }))
+    .filter((point): point is { time: number; watts: number } => point.watts !== null && Number.isFinite(point.watts) &&
+      Number.isFinite(point.time) && point.time >= from && point.time <= to)
+    .sort((left, right) => left.time - right.time)
+  let positive = 0, negative = 0, covered = 0
+  for (let at = 1; at < sorted.length; at++) {
+    const seconds = (sorted[at].time - sorted[at - 1].time) / 1000
+    if (seconds <= 0 || seconds > cadenceSeconds * 2.2) continue
+    // Split a segment that crosses zero, so charge and discharge are not netted inside it.
+    const [a, b] = [sorted[at - 1].watts, sorted[at].watts]
+    if (a * b < 0) {
+      const zero = seconds * Math.abs(a) / (Math.abs(a) + Math.abs(b))
+      const first = a * zero / 2 / 3600, second = b * (seconds - zero) / 2 / 3600
+      for (const part of [first, second]) if (part > 0) positive += part; else negative += part
+    } else {
+      const wh = (a + b) / 2 * seconds / 3600
+      if (wh > 0) positive += wh; else negative += wh
+    }
+    covered += seconds
+  }
+  const windowSeconds = Math.max(1, (to - from) / 1000)
+  return { wh: positive + negative, positiveWh: positive, negativeWh: negative, coveredSeconds: covered, windowSeconds,
+    coverage: Math.min(1, covered / windowSeconds) }
+}
+
+/** Energy totals are shown only when the readings cover at least half of the range; otherwise nothing is estimated. */
+export const minimumEnergyCoverage = 0.5
+const kwhFormat = new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+
 const production: Curve[] = [
   { metric: 'pvPower', label: 'PV production', color: '#11846d' },
   { metric: 'householdPower', label: 'Consumption', color: '#5373c7' },
@@ -70,8 +110,12 @@ export function mergeHistory(series: { metric: Metric; points: Point[] }[], cade
   return [...all.values()].sort((left, right) => left.time - right.time)
 }
 
-export function TrendCard({ property, title, curves = production, hours = 1, pollSeconds, unit = 'W', action }: {
+/** One kWh total under a power chart, in the style of the Live Growatt “Днес” cards. */
+type EnergyTotal = { label: string; icon: ReactNode; select: (energy: PowerEnergy) => number }
+
+export function TrendCard({ property, title, curves = production, hours = 1, pollSeconds, unit = 'W', action, icon, totals = [] }: {
   property: Property; title: string; curves?: Curve[]; hours?: number; pollSeconds: number; unit?: string; action?: React.ReactNode
+  icon?: ReactNode; totals?: (EnergyTotal & { curve: number })[]
 }) {
   // One request per series; a summed curve requests each of its endpoints.
   const requests = curves.flatMap((curve, index) => (curve.endpoints ?? [curve.endpoint]).map(endpoint => ({ index, endpoint, metric: curve.metric })))
@@ -84,16 +128,30 @@ export function TrendCard({ property, title, curves = production, hours = 1, pol
     const points = requests.flatMap((request, at) => request.index === index ? [queries[at].data ?? []] : [])
     return { metric: curve.metric, points: curve.endpoints ? sumSeries(points, pollSeconds / 2) : points[0] ?? [] }
   })
+  // The range ends now; the data refetches every 15 s, so the totals follow it.
+  const updatedAt = Math.max(0, ...queries.map(query => query.dataUpdatedAt))
+  const to = updatedAt || Date.now()
+  const from = to - hours * 3_600_000
+  const shown = totals.map(total => ({ total, energy: energyOf(series[total.curve]?.points ?? [], pollSeconds, from, to) }))
+    .filter(item => item.energy.coverage >= minimumEnergyCoverage)
+  const footer = shown.length > 0 && <div className="energy-totals" role="list" aria-label={`Energy, ${title}`}>
+    {shown.map(({ total, energy }) => <Card key={total.label} className="energy-total" role="listitem">
+      <span className="energy-total-label">{total.icon}{total.label}</span>
+      <strong>≈ {kwhFormat.format(Math.abs(total.select(energy)) / 1000)} kWh</strong>
+      <small title="Recorded power integrated over the covered time; gaps add nothing.">
+        estimate from recorded power · {Math.round(energy.coverage * 100)}% covered</small>
+    </Card>)}
+  </div>
   return <HistoryChart property={property} title={title} curves={curves} hours={hours} pollSeconds={pollSeconds}
     unit={unit} action={action} pending={queries.some(query => query.isPending)} failed={queries.some(query => query.isError)}
-    series={series} />
+    series={series} icon={icon} footer={footer || undefined} />
 }
 
 export function HistoryChart({ property, title, curves, hours, pollSeconds, unit, action, pending, failed, series,
-  minimumPoints = 1, window }: {
+  minimumPoints = 1, window, icon, footer }: {
   property: Property; title: string; curves: Curve[]; hours: number; pollSeconds: number; unit: string
   action?: React.ReactNode; pending: boolean; failed: boolean; series: Parameters<typeof mergeHistory>[0]
-  minimumPoints?: number; window?: { from: string; to: string }
+  minimumPoints?: number; window?: { from: string; to: string }; icon?: ReactNode; footer?: ReactNode
 }) {
   const points = mergeHistory(series, pollSeconds)
   const ready = curves.some(curve => points.filter(point => typeof point[curve.metric] === 'number').length >= minimumPoints)
@@ -104,12 +162,18 @@ export function HistoryChart({ property, title, curves, hours, pollSeconds, unit
   const headingRange = range[0].toUpperCase() + range.slice(1)
   const domain: [number | 'dataMin', number | 'dataMax'] = window ? [Date.parse(window.from), Date.parse(window.to)] : ['dataMin', 'dataMax']
 
+  const latest = (curve: Curve) => points.findLast(point => typeof point[curve.metric] === 'number')?.[curve.metric]
   return <Card className="trend-card">
     <div className="card-heading">
-      <div><h2>{title}</h2><p>{headingRange} · {unit}</p></div>
+      <div className="trend-title">{icon}<div><h2>{title}</h2><p>{headingRange} · {unit}</p></div></div>
       {action}
     </div>
-    <ul className="chart-legend">{curves.map(curve => <li key={curve.metric}><span style={{ background: curve.color }} />{curve.label}</li>)}</ul>
+    {/* The legend names each curve with its colour and, once there are readings, its latest recorded value. */}
+    <ul className="chart-legend trend-legend" aria-label={`${title}: latest recorded`}>{curves.map(curve => {
+      const value = ready ? latest(curve) : undefined
+      return <li key={curve.metric}><span className="trend-swatch" style={{ background: curve.color }} />{curve.label}
+        {ready && <strong>{value == null ? '—' : `${value.toLocaleString()} ${unit}`}</strong>}</li>
+    })}</ul>
     {failed && <p role="alert" className="muted">Some historical readings are unavailable.</p>}
     {ready ? <div className="chart" role="img" aria-label={`${title}, ${range}`}>
       <ResponsiveContainer width="100%" height="100%" minWidth={0}>
@@ -126,10 +190,7 @@ export function HistoryChart({ property, title, curves, hours, pollSeconds, unit
         </ComposedChart>
       </ResponsiveContainer>
     </div> : <div className="chart-empty" role="status">{pending ? 'Loading readings…' : 'No provider readings were recorded in this range.'}</div>}
-    {ready && <div className="chart-summary"><span>Latest recorded</span>{curves.map(curve => {
-      const value = points.findLast(point => typeof point[curve.metric] === 'number')?.[curve.metric]
-      return <span key={curve.metric}><strong>{value == null ? '—' : `${value.toLocaleString()} ${unit}`}</strong> {curve.label}</span>
-    })}</div>}
+    {footer}
   </Card>
 }
 
@@ -169,12 +230,26 @@ export function Energy({ property, state, pollSeconds }: { property: Property; s
   return <>
     <PageHeader title="Energy" description={<>Recent solar production, household demand and battery power
       recorded from your providers. Use History for longer ranges and energy totals.</>}
-      actions={<select className="input select-input" aria-label="History range" value={hours} onChange={event => setHours(Number(event.target.value))}>
-        <option value={1}>Last hour</option><option value={6}>Last 6 hours</option>
-      </select>} />
+      actions={<div className="energy-actions">
+        <select className="input select-input" aria-label="History range" value={hours} onChange={event => setHours(Number(event.target.value))}>
+          <option value={1}>Last hour</option><option value={6}>Last 6 hours</option>
+        </select>
+        <Link className="button button-outline energy-report-link" to={`/properties/${property.id}/report`}
+          title="Daily and weekly totals, cost and devices"><ChartColumn size={16} aria-hidden />Отчет</Link>
+      </div>} />
     <div className="energy-grid">
-      <TrendCard property={property} title="Solar and household power" hours={hours} pollSeconds={pollSeconds} curves={curves} />
-      {battery !== undefined && <TrendCard property={property} title="Battery power" hours={hours} pollSeconds={pollSeconds} curves={batteryCurves} />}
+      <TrendCard property={property} title="Solar and household power" hours={hours} pollSeconds={pollSeconds} curves={curves}
+        icon={<span className="monitor-tile-icon" data-tone="solar" aria-hidden="true"><Sun size={18} aria-hidden /></span>}
+        totals={[
+          { curve: 0, label: curves[0].label, icon: <Sun className="flow-card-icon flow-icon-solar" size={16} aria-hidden />, select: energy => energy.positiveWh },
+          { curve: 1, label: curves[1].label, icon: <PlugZap className="flow-card-icon flow-icon-home" size={16} aria-hidden />, select: energy => energy.positiveWh },
+        ]} />
+      {battery !== undefined && <TrendCard property={property} title="Battery power" hours={hours} pollSeconds={pollSeconds} curves={batteryCurves}
+        icon={<span className="monitor-tile-icon" data-tone="battery" aria-hidden="true"><BatteryCharging size={18} aria-hidden /></span>}
+        totals={[
+          { curve: 0, label: 'Charged', icon: <BatteryCharging className="flow-card-icon flow-icon-battery" size={16} aria-hidden />, select: energy => energy.positiveWh },
+          { curve: 0, label: 'Discharged', icon: <BatteryCharging className="flow-card-icon flow-icon-battery" size={16} aria-hidden />, select: energy => energy.negativeWh },
+        ]} />}
     </div>
     {state && battery === undefined && <p className="muted">No connected device reports battery power.</p>}
   </>

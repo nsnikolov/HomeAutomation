@@ -5,7 +5,7 @@ import type { AutomationEpisode, AutomationOverview, AutomationRun } from '../..
 import type { EnergyDay, EnergyReport } from '../../src/shared/energyReport'
 import type {
   DaikinDevice, DaikinState, DashboardGroup, DashboardReading, DashboardSnapshot, DashboardSource, Device, EwelinkDevice, EwelinkState,
-  GrowattState, HistoryBucket, InstallationValue, LogicalAssignment, LogicalDevice, LogicalDeviceList, LogicalHistory, PhysicalDeviceList, Property, PropertyManagementView,
+  GrowattState, HistoryBucket, InstallationValue, LogicalAssignment, LogicalDevice, LogicalDeviceList, LogicalHistory, PhysicalDeviceList, Point, Property, PropertyManagementView,
   Reading, TuyaDevice, TuyaReading, TuyaState,
 } from '../../src/shared/types'
 
@@ -23,7 +23,8 @@ const reading = (metric: Reading['metric'], unit: string | null, number: number 
 const inverter = (id: number, name: string, measurements: Reading[], patch: Partial<Device> = {}): Device => ({
   id, roomId: null, name, kind: 'inverter', manufacturer: 'Growatt', model: 'SPF 5000 ES', connectivity: 'online', faultCode: null,
   lastContactAt: growattAt, quality: 'fresh', availability: 'online', reportedConnectivity: 'online', latestReadingAt: growattAt, provider: 'growatt',
-  endpoints: [{ id, name: 'Main', capabilities: [], measurements }], ...patch,
+  endpoints: [{ id, name: 'Main', capabilities: measurements.map(item => ({ code: item.metric, access: 'readOnly' as const })), measurements }],
+  ...patch,
 })
 const solar = (patch: Partial<InstallationValue>): InstallationValue => ({
   slot: 'pvPower', basis: 'inverters', state: 'available', number: 0, unit: 'W', text: null, observedAt: growattAt, used: 2, expected: 2,
@@ -315,4 +316,25 @@ export function logicalHistory(id: number, search: URLSearchParams): LogicalHist
       from: current.validFrom, to: null, status: 'available', seriesId: 1, source: current.provider, alternativeSeriesIds: [] }] : [],
     points: null, buckets, nextAfter: null,
   }
+}
+
+// Energy: recorded power every 5 minutes (the Growatt cadence) over the requested window, per inverter endpoint.
+export function telemetry(search: URLSearchParams): Point[] {
+  const metric = search.get('metric')
+  const endpoint = Number(search.get('endpointId') ?? 0)
+  const from = Date.parse(search.get('from') ?? new Date(now - 3_600_000).toISOString())
+  const to = Date.parse(search.get('to') ?? new Date(now).toISOString())
+  const base: Record<string, Record<number, number>> = {
+    pvPower: { 1: 1240, 2: 980 }, activePower: { 1: 610, 2: 450 }, batteryPower: { 1: 420, 2: 310 },
+  }
+  const watts = base[metric ?? '']?.[endpoint]
+  if (watts === undefined) return []
+  const points: Point[] = []
+  const first = Math.ceil(from / 300_000) * 300_000
+  for (let time = first, index = 0; time <= to; time += 300_000, index += 1) {
+    // The battery charges in the first half of the window and discharges in the second.
+    const value = metric === 'batteryPower' && time > (from + to) / 2 ? -watts / 2 : watts + Math.round(40 * Math.sin(index / 2))
+    points.push({ observedAt: new Date(time).toISOString(), number: value, flag: null, code: null })
+  }
+  return points
 }

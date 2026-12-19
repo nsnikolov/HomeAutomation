@@ -24,7 +24,7 @@ export function withDefaults(api: MockApi) {
     .get(`/tuya/${id}`, data.tuya)
     .get(`/properties/${id}/state`, { devices: data.stateDevices, installation: [], alerts: [], solar: data.growatt.data!.solar })
     .get(`/properties/${id}/rooms`, data.rooms)
-    .get(`/properties/${id}/telemetry`, [])
+    .get(`/properties/${id}/telemetry`, request => data.telemetry(request.search))
     .get('/system/health', { database: 'ok', simulator: 'disabled', lastSuccess: data.ago(2), pollSeconds: 300 })
     .get('/property-management', data.propertyManagement)
     .get(`/properties/${id}/logical-devices`, data.logicalDevices)
