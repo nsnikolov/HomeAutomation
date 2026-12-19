@@ -191,19 +191,32 @@ export function RawChart({ rows, unit, aggregation, markers, start, end, timeZon
 }
 
 /** One cell per bucket. Each quality has its own pattern as well as a color, and a text tooltip. */
-export function QualityStrip({ rows }: { rows: BucketRow[] }) {
+/** Names of one strip cell, so the coverage legend can say what a cell stands for. */
+const periodNames = { hour: ['hour', 'hours'], day: ['day', 'days'], month: ['month', 'months'] } as const
+
+export function QualityStrip({ rows, period = 'hour' }: { rows: BucketRow[]; period?: keyof typeof periodNames }) {
   const counts = rows.reduce<Record<string, number>>((total, row) => ({ ...total, [row.quality]: (total[row.quality] ?? 0) + 1 }), {})
-  return <div className="history-quality">
+  const covered = (counts.complete ?? 0) + (counts.incomplete ?? 0)
+  const [one, many] = periodNames[period]
+  const share = rows.length === 0 ? 0 : rows.reduce((total, row) => total + (row.quality === 'complete' || row.quality === 'incomplete' ? row.coverage : 0), 0) / rows.length
+  return <section className="history-quality" aria-label="Data coverage">
+    <div className="history-quality-head">
+      <strong>Data coverage</strong>
+      <span>{covered} of {rows.length} {rows.length === 1 ? one : many} with readings · {formatPercent(share)} of the time covered</span>
+    </div>
     <div className="history-quality-strip" aria-hidden>
       {rows.map(row => <span key={row.key} className={`quality-cell quality-${row.quality}`}
         title={`${row.title}: ${qualityLabels[row.quality]}${row.quality === 'incomplete' || row.quality === 'complete' ? ` (${formatPercent(row.coverage)})` : ''}`} />)}
     </div>
+    {rows.length > 1 && <div className="history-quality-axis" aria-hidden><span>{rows[0].label}</span><span>{rows[rows.length - 1].label}</span></div>}
     <ul className="history-quality-legend" aria-label="Data quality">
       {(Object.keys(qualityLabels) as (keyof typeof qualityLabels)[]).filter(quality => counts[quality]).map(quality =>
         <li key={quality} title={qualityHelp[quality]}><span className={`quality-cell quality-${quality}`} aria-hidden />
           {qualityLabels[quality]}: {counts[quality]}</li>)}
     </ul>
-  </div>
+    <p className="history-quality-help">One cell per {one}. Solid: at least 80% of the {one} has readings. Striped: partly covered, values
+      describe only the covered part. Empty: no reading, which is not a zero.</p>
+  </section>
 }
 
 export function ReplacementList({ markers, timeZone }: { markers: ReplacementMarker[]; timeZone: string }) {
@@ -218,7 +231,8 @@ export function BucketTable({ caption, series, kind }: {
   caption: string; series: { name: string; unit: string | null; rows: BucketRow[] }[]; kind: 'measurement' | 'energy' | 'relay'
 }) {
   const rows = series[0]?.rows ?? []
-  return <table className="sr-only">
+  // The wrapper, not the table, is visually hidden: a table ignores the 1px width and would widen the page on a phone.
+  return <div className="sr-only"><table>
     <caption>{caption}</caption>
     <thead><tr><th scope="col">Period</th>{series.map(item => <th key={item.name} scope="col">{item.name}</th>)}</tr></thead>
     <tbody>{rows.map((row, index) => <tr key={row.key}>
@@ -228,7 +242,7 @@ export function BucketTable({ caption, series, kind }: {
         return <td key={item.name}>{cell ? describe(cell, item.unit, kind) : 'No data'}</td>
       })}
     </tr>)}</tbody>
-  </table>
+  </table></div>
 }
 
 function describe(row: BucketRow, unit: string | null, kind: 'measurement' | 'energy' | 'relay') {

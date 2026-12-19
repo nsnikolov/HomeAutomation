@@ -42,7 +42,7 @@ export function HistoryPage({ property }: { property: Property }) {
   }, { replace: true })
 
   const heading = <PageHeader title="History"
-    description={<>Recorded measurements of {property.name}, by logical device. Times use the property time zone ({property.timeZone}).</>} />
+    description={<>Recorded measurements of {property.name}, by logical device, in the property&apos;s local time.</>} />
   if (devices.isPending) return <>{heading}<p role="status">Loading logical devices…</p></>
   if (devices.isError) return <>{heading}<Unavailable error={devices.error} /></>
 
@@ -66,12 +66,12 @@ export function HistoryPage({ property }: { property: Property }) {
 
   return <>
     {heading}
-    <Card className="history-filters">
-      <label>Logical device<select className="input select-input" value={device.id}
+    <div className="filters history-filters" role="group" aria-label="History selection">
+      <label className="history-device">Logical device<select className="input select-input" value={device.id}
         onChange={event => update({ device: event.target.value, metric: null, channel: null, compare: null, stream: null })}>
         {available.map(item => <option key={item.id} value={item.id}>{deviceLabel({ name: item.name, provider: item.current[0]?.provider })}{item.archivedAt ? ' (archived)' : ''}</option>)}
       </select></label>
-      <label>Measurement<select className="input select-input" value={`${metric.channelKey}|${metric.metric}`} onChange={event => {
+      <label className="history-metric">Measurement<select className="input select-input" value={`${metric.channelKey}|${metric.metric}`} onChange={event => {
         const [channel, value] = event.target.value.split('|')
         update({ channel, metric: value, compare: null })
       }}>
@@ -87,9 +87,10 @@ export function HistoryPage({ property }: { property: Property }) {
         onChange={event => update({ res: event.target.value })}>
         {window.allowed.map(value => <option key={value} value={value}>{resolutionLabels[value]}</option>)}
       </select></label>}
-      <Button variant="outline" type="button" onClick={() => setAnchor(Date.now())} aria-label="Refresh history"><RefreshCw size={16} /> Refresh</Button>
-      {preset === 'custom' && <CustomRange property={property} value={custom} onApply={value => { setAnchor(Date.now()); update({ ...value, res: null }) }} />}
-    </Card>
+      <Button variant="outline" type="button" className="history-refresh" onClick={() => setAnchor(Date.now())} aria-label="Refresh history"
+        title="Refresh history"><RefreshCw size={16} aria-hidden /></Button>
+    </div>
+    {preset === 'custom' && <CustomRange value={custom} onApply={value => { setAnchor(Date.now()); update({ ...value, res: null }) }} />}
     {'error' in window ? <p role="alert">{window.error}</p> : <>
       <HistoryView property={property} choice={{ device, metric }} window={window} compared={compared}
         stream={params.get('stream')} onStream={stream => update({ stream })} />
@@ -99,13 +100,13 @@ export function HistoryPage({ property }: { property: Property }) {
   </>
 }
 
-function CustomRange({ property, value, onApply }: { property: Property; value: { from: string; to: string }; onApply: (value: { from: string; to: string }) => void }) {
+function CustomRange({ value, onApply }: { value: { from: string; to: string }; onApply: (value: { from: string; to: string }) => void }) {
   const [draft, setDraft] = useState(value)
   return <form className="history-custom" aria-label="Custom range" onSubmit={event => { event.preventDefault(); onApply(draft) }}>
     <label>From<DateInput withTime value={draft.from} onChange={from => setDraft({ ...draft, from })} /></label>
     <label>To<DateInput withTime value={draft.to} onChange={to => setDraft({ ...draft, to })} /></label>
     <Button type="submit" variant="outline">Apply range</Button>
-    <p className="muted">Dates and times are in {property.timeZone}. Hourly views cover up to 31 days and daily views up to 366 days.</p>
+    <p className="muted">Dates and times are the property&apos;s local time. Hourly views cover up to 31 days and daily views up to 366 days.</p>
   </form>
 }
 
@@ -187,7 +188,7 @@ function HistoryView({ property, choice, window, compared, stream = null, onStre
 
   return <Card className="history-card">
     <div className="card-heading"><div><h2>{title}</h2>
-      <p>{resolutionLabels[window.resolution]} · {formatInstant(window.start, property.timeZone)} to {formatInstant(window.end, property.timeZone)}
+      <p>{resolutionLabels[window.resolution]} · {formatInstant(window.start, property.timeZone)} – {formatInstant(window.end, property.timeZone)}
         {history.unit ? ` · ${history.unit}` : ''}</p></div></div>
     <StreamPicker history={history} stream={stream} onStream={onStream} />
     <Sources history={history} timeZone={property.timeZone} />
@@ -214,7 +215,7 @@ function HistoryView({ property, choice, window, compared, stream = null, onStre
                 series={series.map(item => ({ key: item.key, name: item.name, rows: item.rows, basis: 'estimated' }))} />
               <BucketTable caption={`${title} estimated energy`} kind="energy" series={series} />
             </section>}
-            <QualityStrip rows={rows} />
+            <QualityStrip rows={rows} period={window.resolution} />
             <BucketTable caption={`${title} by period`} kind={metric.aggregation === 'boolean' ? 'relay' : energy ? 'energy' : 'measurement'} series={series} />
           </>}
     <ReplacementList markers={markers} timeZone={property.timeZone} />
