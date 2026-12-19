@@ -72,3 +72,26 @@ Date: 2026-12-19
 
 КРАЙ
 - Обнови прогреса с обобщение: готово (с commit hash-ове), пропуснато и защо, недовършеното от миналата нощ, нарушенията на достъпността, които не са оправени, и какво трябва да направя ръчно. Напомни, че промените стигат до NAS-а само след deploy с deploy.ps1.
+
+## Execution summary
+
+Completed 2026-12-19 by Claude Code; all eight points were done, each in its own commit, with no push and no deploy.
+
+- **1** `27ed440`: every backend test runs, including the opt-in MySQL ones; the flaky test is fixed.
+- **2** `6939760`: GitHub Actions CI. The backend job runs against a throwaway MySQL 8.4 with all fixtures. The frontend job runs lint, type-check, Vitest and build.
+- **3** `00bc4cc`: Playwright e2e with a mocked API, plus axe on 12 pages and a CI job.
+- **4** `4fdb4a4`: Devices filters in one wrapping row.
+- **5** `7e0305d`: Energy chart cards with value legends and estimated kWh.
+- **6** `409f76c`: History with a compact selector row, a coverage legend and local time.
+- **7** `1b42f62`: Alerts incidents grouped by day, with severity, status and local times.
+- **8** `97a8e5e`: Settings sections with icons. The report settings moved there, and room counts include logical devices.
+
+Final checks:
+
+- lint and type-check clean;
+- Vitest 310 passed;
+- build passed;
+- e2e 51/51, with no axe violations;
+- backend 365 + 98 passed (392 + 98 with the logical fixture).
+
+Details: [progress](../../prompt-results/overnight-2026-12-19-progress.md) and [result](../../prompt-results/0092-overnight-tests-ci-page-restyle-result.md).

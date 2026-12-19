@@ -1,6 +1,6 @@
 # Home Automation development handoff
 
-Updated 2026-12-19 (0091). [AGENTS.md](../AGENTS.md) contains the shared development rules. This file records shipped behavior and the latest verified state. The [roadmap](architecture/08-implementation-roadmap.md) records intended future work.
+Updated 2026-12-19 (0092). [AGENTS.md](../AGENTS.md) contains the shared development rules. This file records shipped behavior and the latest verified state. The [roadmap](architecture/08-implementation-roadmap.md) records intended future work.
 
 ## Current implementation
 
@@ -63,6 +63,17 @@ Updated 2026-12-19 (0091). [AGENTS.md](../AGENTS.md) contains the shared develop
   - **Input:** `DashboardArrange.tsx` reuses the DeviceCardOrder technique (grip with pointer capture and `elementFromPoint`, so mouse, touch and pen; no library). A blue bar marks the drop gap. Keyboard: Space/Enter lifts, arrows move a local draft, Enter drops, Esc cancels; focus follows the grip across groups.
   - **Saving:** each drop PUTs the whole layout through the existing dashboard API, optimistically, under the current revision; the next move waits for the refetch (new revision), and the 10/30 s refetch pauses meanwhile. A failure (409 included) restores the previous order with an error toast. Undo and the order from before the mode re-apply only positions (`applyArrangement`), never older titles or tile settings. After Done with changes the page offers **Върни подредбата от преди режима** again.
   - **Live:** `PUT …/dashboard` now sends the existing `dashboardChanged` SignalR event after a successful save (editor saves too), so other open browsers reload the layout at once.
+- **Tests, CI and page restyle (2026-12-19, overnight)** — see [prompt 0092](prompts/0092-overnight-tests-ci-page-restyle.md) and the [progress](../prompt-results/overnight-2026-12-19-progress.md). No migration.
+  - **Tests:** every backend test runs, including the opt-in MySQL fixtures prepared by `tests/mysql-fixtures.sh` (throwaway server only, never port 3306). `.github/workflows/ci.yml` runs the backend against `mysql:8.4` and the frontend lint (`scripts/lint.mjs`, no dependency), type-check (`src` and `e2e`), Vitest, build and Playwright. See [testing and CI](development/testing-and-ci.md). CI has not run on GitHub yet (no push).
+  - **E2E:** `@playwright/test` and `@axe-core/playwright` (the only new dev dependencies). `e2e/*.e2e.ts` runs against `vite preview` with a mocked API (`e2e/support/mock-api.ts`), Europe/Sofia, bg-BG and a fixed clock. Tests fail on unhandled requests or console errors, and commands are mocked (only the request is checked). axe WCAG 2.1 A/AA on 12 pages: no violations at any level.
+  - **Pages:**
+    - Devices: one wrapping filter row.
+    - Energy: chart cards with value legends and estimated kWh with coverage (`energyOf`, not shown below 50%).
+    - History: a compact selector row, a coverage legend, local time; the hidden bucket table no longer widens phones.
+    - Alerts: incidents by local day with severity, an Active/Acknowledged/Resolved chip and local times; date filters in the property zone (`localCalendarDay`, `zonedInstant` in `shared/dates.ts`).
+    - Settings: sections Имот, Стаи, Автоматизации, Отчет, Доставчици with icons and anchors. The report settings moved there (`report/ReportSettings.tsx`); Отчет links to `settings#report`.
+  - **Room counts:** a room counts current devices placed in it plus active logical devices placed in it, once per current hardware (`PropertyManagementStore.RoomsAsync`). Before, it counted only `devices.room_id`.
+  - **Not on the NAS until a deploy with `deploy.ps1`.**
 - **Overnight fixes (2026-12-05)** — see [prompt 0087](prompts/0087-overnight-data-automation-ui-fixes.md) and the [progress](../prompt-results/overnight-2026-12-05-progress.md). No migration.
   - **Offline:** `DeviceAvailability.Evaluate` treats Daikin (ONECTA caches values) as not fresh when offline. `DashboardSource` has `availability`/`offlineSince` (from `device_state.last_contact_utc`). The dashboard, Daikin, eWeLink and Tuya cards and Devices show muted values with the shared `OfflineChip` („Офлайн от …“). An old Daikin command shows its date.
   - **Names:** `shared/deviceLabels.ts` `deviceLabel` („Heatpump · eWeLink реле“) in rule and automation editors, run and episode history, the report and History. Database names unchanged.
@@ -239,6 +250,12 @@ Keep manual commands on provider pages and behind explicit authorization. Record
 - Use the [roadmap](architecture/08-implementation-roadmap.md) for new work when requested. Do not treat its future architecture as deployed.
 
 ## Verification baseline
+
+- **Overnight 0092 (2026-12-19)**:
+  - lint and type-check clean; Vitest 310 passed; build passed; Playwright e2e 51/51 (axe: no violations on 12 pages).
+  - Backend: 365 + 98 passed without fixtures, and 392 + 98 with the logical fixture on a throwaway MySQL 8.0.46. With all fixtures (point 2), 435 + 104 passed on MySQL 8.4 (Linux container) and on 8.0.46 (Windows).
+  - Not run: CI on GitHub, the Linux e2e rehearsal (the C: drive filled up; Docker Desktop is read-only with 502 and needs a manual cleanup, see the progress file), and axe on open editors and dialogs.
+  - No NAS, deploy, production database or device was touched.
 
 - **Deploy CR fix 0091 (2026-12-19)** — `tests/synology-deploy.tests.ps1` passed under Windows PowerShell 5.1: LF-only scripts for all seven NAS steps (`sh -n` with Git's sh), the exact bytes reaching a fake ssh's standard input, argument quoting, exit code and output lines, checksum checks, `-SkipBuild`/`-ImageTag` reuse and refusals. The dry-run output is identical to before. No NAS, Docker or network use.
 
