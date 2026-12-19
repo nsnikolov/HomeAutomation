@@ -2,6 +2,7 @@ import { PageHeader } from '../../shared/PageHeader'
 import { DateInput } from '../../shared/DateInput'
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { CircleCheck, Eye, Siren } from 'lucide-react'
 import { Link, useSearchParams } from 'react-router'
 import {
   AlertApiError, alertsApi, evidenceValue, formatElapsed, qualityLabel, severityLabel, type IncidentEvent, type IncidentFilters,
@@ -10,7 +11,7 @@ import {
 import type { Property } from '../../shared/types'
 import { Badge, Button, Card } from '../../shared/ui'
 import { humanize } from '../../shared/utils'
-import { formatDateTime } from '../../shared/dates'
+import { formatCalendarDate, formatDateTime, formatTime, localCalendarDay, zonedInstant } from '../../shared/dates'
 import { PushChoices, PushDevices } from './PushSettings'
 import { SeverityBadge, TruthBadge } from './AlertBits'
 import { notificationLink, summaryKey, useNotificationReads } from './NotificationCenter'
@@ -47,6 +48,24 @@ export function AlertsPage({ property, properties }: { property: Property; prope
   </section>
 }
 
+type IncidentStatus = 'active' | 'acknowledged' | 'resolved'
+const incidentStatusLabel: Record<IncidentStatus, string> = { active: 'Active', acknowledged: 'Acknowledged', resolved: 'Resolved' }
+const incidentStatusTone: Record<IncidentStatus, string> = { active: 'tone-bad', acknowledged: 'tone-warn', resolved: 'tone-good' }
+const incidentStatusIcon = { active: Siren, acknowledged: Eye, resolved: CircleCheck }
+
+/** Active, acknowledged (active and seen by someone) or resolved: the three states a person acts on. */
+function incidentStatus(incident: { status: string; acknowledgedAt: string | null }): IncidentStatus {
+  return incident.status === 'active' ? incident.acknowledgedAt ? 'acknowledged' : 'active' : 'resolved'
+}
+
+/** “Today · 18.12.2026”, “Yesterday · 17.12.2026” or “16.12.2026”, for a calendar day in the property zone. */
+function dayHeading(day: string, timeZone: string, now = Date.now()) {
+  const today = localCalendarDay(now, timeZone)
+  const yesterday = localCalendarDay(zonedInstant(today, '12:00', timeZone)!.getTime() - 86_400_000, timeZone)
+  const date = formatCalendarDate(day)
+  return day === today ? `Today · ${date}` : day === yesterday ? `Yesterday · ${date}` : date
+}
+
 function Incidents({ property, selected, select }: { property: Property; selected: number | null; select: (id: number | null) => void }) {
   const [filters, setFilters] = useState<IncidentFilters>({ status: 'active' })
   const list = useQuery({
@@ -55,8 +74,16 @@ function Incidents({ property, selected, select }: { property: Property; selecte
   })
   if (list.isError) return <Card className="placeholder"><p className="muted">{list.error instanceof AlertApiError ? list.error.message
     : 'Incidents could not be loaded.'}</p></Card>
+  const zone = property.timeZone
+  // Newest first, grouped by the day each incident started in the property zone.
+  const days = new Map<string, NonNullable<typeof list.data>['incidents']>()
+  for (const incident of [...list.data?.incidents ?? []].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt))) {
+    const day = localCalendarDay(incident.startedAt, zone)
+    days.set(day, [...days.get(day) ?? [], incident])
+  }
+  const filtered = Boolean(filters.severity || filters.from || filters.to)
   return <div className="incidents">
-    <div className="filters">
+    <div className="filters incident-filters">
       <label>Status<select className="input select-input" value={filters.status ?? ''}
         onChange={event => setFilters({ ...filters, status: event.target.value || undefined })}>
         <option value="active">Active</option><option value="resolved">Resolved</option><option value="">All</option></select></label>
@@ -64,25 +91,47 @@ function Incidents({ property, selected, select }: { property: Property; selecte
         onChange={event => setFilters({ ...filters, severity: event.target.value || undefined })}>
         <option value="">All</option><option value="info">Info</option><option value="warning">Warning</option><option value="critical">Critical</option>
       </select></label>
-      <label>From<DateInput value={localDay(filters.from)}
-        onChange={value => setFilters({ ...filters, from: value ? new Date(`${value}T00:00:00`).toISOString() : undefined })} /></label>
-      <label>To<DateInput value={localDay(filters.to)}
-        onChange={value => setFilters({ ...filters, to: value ? new Date(`${value}T23:59:59`).toISOString() : undefined })} /></label>
+      <label>From<DateInput value={localCalendarDay(filters.from, zone)}
+        onChange={value => setFilters({ ...filters, from: value ? zonedInstant(value, '00:00', zone)?.toISOString() : undefined })} /></label>
+      <label>To<DateInput value={localCalendarDay(filters.to, zone)}
+        onChange={value => setFilters({ ...filters, to: value ? zonedInstant(value, '23:59:59', zone)?.toISOString() : undefined })} /></label>
     </div>
     {list.isPending && <p role="status">Loading incidents…</p>}
-    {list.data?.incidents.length === 0 && <Card className="placeholder"><p className="muted">{filters.status === 'active'
-      ? 'No active incidents.' : 'No incidents match these filters.'}</p></Card>}
-    <ul className="incident-list">{list.data?.incidents.map(incident => <li key={incident.id}>
-      <button type="button" className={`incident-row${selected === incident.id ? ' selected' : ''}`} aria-expanded={selected === incident.id}
-        onClick={() => select(selected === incident.id ? null : incident.id)}>
-        <SeverityBadge severity={incident.severity} />
-        <strong>{incident.title}</strong>
-        <span className="muted">{incident.status === 'active' ? 'Active' : 'Resolved'} · since {formatDateTime(incident.startedAt, property.timeZone)}
-          {incident.maxSeverity !== incident.severity ? ` · reached ${severityLabel[incident.maxSeverity]}` : ''}
-          {incident.status === 'active' ? incident.acknowledgedAt ? ' · Acknowledged' : ' · Not acknowledged' : ''}</span>
-      </button>
-      {selected === incident.id && <IncidentPanel property={property} id={incident.id} />}
-    </li>)}</ul>
+    {list.data?.incidents.length === 0 && <Card className="placeholder incident-empty">
+      <CircleCheck size={28} aria-hidden className="incident-empty-icon" />
+      <div>
+        <h2>{filters.status === 'active' && !filtered ? 'No active incidents' : 'No incidents match these filters'}</h2>
+        <p className="muted">{filters.status === 'active' && !filtered
+          ? 'Every enabled alert rule is within its limits. Resolved incidents stay available with their timelines.'
+          : 'Try another status, severity or date range.'}</p>
+        {filters.status !== '' && filters.status !== undefined &&
+          <Button variant="outline" type="button" onClick={() => setFilters({ status: undefined })}>Show all incidents</Button>}
+      </div>
+    </Card>}
+    {[...days].map(([day, incidents]) => <section key={day} className="incident-day" aria-label={dayHeading(day, zone)}>
+      <h2 className="incident-day-heading">{dayHeading(day, zone)}</h2>
+      <ul className="incident-list">{incidents.map(incident => {
+        const status = incidentStatus(incident)
+        const StatusIcon = incidentStatusIcon[status]
+        return <li key={incident.id}>
+          <button type="button" className={`incident-row${selected === incident.id ? ' selected' : ''}`} aria-expanded={selected === incident.id}
+            data-severity={incident.severity} onClick={() => select(selected === incident.id ? null : incident.id)}>
+            <SeverityBadge severity={incident.severity} />
+            <span className="incident-main">
+              <strong className="incident-title">{incident.title}</strong>
+              <span className="incident-meta muted">
+                <time dateTime={incident.startedAt}>{formatTime(incident.startedAt, zone)}</time>
+                {incident.resolvedAt ? <> – <time dateTime={incident.resolvedAt}>{localCalendarDay(incident.resolvedAt, zone) === day
+                  ? formatTime(incident.resolvedAt, zone) : formatDateTime(incident.resolvedAt, zone)}</time></> : null}
+                {incident.maxSeverity !== incident.severity ? ` · reached ${severityLabel[incident.maxSeverity]}` : ''}
+              </span>
+            </span>
+            <Badge className={`incident-status ${incidentStatusTone[status]}`}><StatusIcon size={13} aria-hidden />{incidentStatusLabel[status]}</Badge>
+          </button>
+          {selected === incident.id && <IncidentPanel property={property} id={incident.id} />}
+        </li>
+      })}</ul>
+    </section>)}
     {selected !== null && !list.data?.incidents.some(incident => incident.id === selected) && list.isSuccess &&
       <IncidentPanel property={property} id={selected} />}
   </div>
@@ -173,7 +222,7 @@ function History({ property, properties }: { property: Property; properties: Pro
   const next = pages.length > 0 ? more.data?.at(-1)?.next : first.data?.next
   const set = (patch: Partial<NotificationFilters>) => setFilters(current => ({ ...current, ...patch }))
   return <div className="notification-history">
-    <div className="filters">
+    <div className="filters incident-filters">
       <label>Property<select className="input select-input" value={filters.propertyId ?? ''}
         onChange={event => set({ propertyId: event.target.value ? Number(event.target.value) : undefined })}>
         <option value="">All properties</option>{properties.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
@@ -188,10 +237,10 @@ function History({ property, properties }: { property: Property; properties: Pro
       <label>Read<select className="input select-input" value={filters.unread === undefined ? '' : filters.unread ? 'unread' : 'read'}
         onChange={event => set({ unread: event.target.value === '' ? undefined : event.target.value === 'unread' })}>
         <option value="">All</option><option value="unread">Unread</option><option value="read">Read</option></select></label>
-      <label>From<DateInput value={localDay(filters.from)}
-        onChange={value => set({ from: value ? new Date(`${value}T00:00:00`).toISOString() : undefined })} /></label>
-      <label>To<DateInput value={localDay(filters.to)}
-        onChange={value => set({ to: value ? new Date(`${value}T23:59:59`).toISOString() : undefined })} /></label>
+      <label>From<DateInput value={localCalendarDay(filters.from, property.timeZone)}
+        onChange={value => set({ from: value ? zonedInstant(value, '00:00', property.timeZone)?.toISOString() : undefined })} /></label>
+      <label>To<DateInput value={localCalendarDay(filters.to, property.timeZone)}
+        onChange={value => set({ to: value ? zonedInstant(value, '23:59:59', property.timeZone)?.toISOString() : undefined })} /></label>
       <Button variant="outline" disabled={reads.markingAll} onClick={() => reads.markAll(filters.propertyId)}>Mark all read</Button>
     </div>
     {reads.error && <p className="form-error" role="alert">{reads.error}</p>}
@@ -264,12 +313,4 @@ function Settings({ timeZone }: { timeZone: string }) {
   </Card>
     <PushDevices timeZone={timeZone} />
   </>
-}
-
-/** The browser-local calendar day of a filter instant, as the date field's value. */
-function localDay(instant: string | undefined) {
-  if (!instant) return ''
-  const date = new Date(instant)
-  if (Number.isNaN(date.getTime())) return ''
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   displayLocalValue, formatCalendarDate, formatCalendarMonth, formatDate, formatDateTime, formatDayTime, formatRelative, formatTime,
-  formatWhen, parseDisplayDate, parseDisplayDateTime,
+  formatWhen, localCalendarDay, parseDisplayDate, parseDisplayDateTime, zonedInstant,
 } from './dates'
 
 const sofia = 'Europe/Sofia'
@@ -64,5 +64,22 @@ describe('date helpers', () => {
     expect(parseDisplayDateTime('30.11.2026 24:00')).toBeNull()
     expect(displayLocalValue('2026-11-30')).toBe('30.11.2026')
     expect(displayLocalValue('2026-11-30T08:05')).toBe('30.11.2026 08:05')
+  })
+})
+
+describe('property-zone calendar days', () => {
+  it('reads the day of a moment in the property zone, not the browser', () => {
+    expect(localCalendarDay('2026-12-18T22:30:00Z', sofia)).toBe('2026-12-19')
+    expect(localCalendarDay('2026-12-18T21:59:00Z', sofia)).toBe('2026-12-18')
+    expect(localCalendarDay('not a date', sofia)).toBe('')
+  })
+
+  it('turns a local wall time into its instant, across both DST changes', () => {
+    expect(zonedInstant('2026-12-18', '00:00', sofia)?.toISOString()).toBe('2026-12-17T22:00:00.000Z')
+    expect(zonedInstant('2026-07-01', '23:59:59', sofia)?.toISOString()).toBe('2026-07-01T20:59:59.000Z')
+    expect(zonedInstant('2026-03-29', '00:00', sofia)?.toISOString()).toBe('2026-03-28T22:00:00.000Z')
+    expect(zonedInstant('2026-03-29', '03:30', sofia)?.toISOString()).toBe('2026-03-29T01:30:00.000Z')
+    expect(zonedInstant('2026-10-25', '03:30', sofia)?.toISOString()).toBe('2026-10-25T00:30:00.000Z')
+    expect(zonedInstant('2026-13-01', '00:00', sofia)).toBeNull()
   })
 })

@@ -40,6 +40,32 @@ export function formatDate(value: Value, timeZone: string) {
   return p ? `${p.day}.${p.month}.${p.year}` : '—'
 }
 
+/** The calendar day of a moment in the property zone, as “2026-11-30” (the value a date field holds); '' when invalid. */
+export function localCalendarDay(value: Value, timeZone: string) {
+  const p = parts(value, timeZone)
+  return p ? `${p.year}-${p.month}-${p.day}` : ''
+}
+
+/** The UTC instant of a wall-clock time (“2026-11-30”, “00:00”) in the property zone, the earlier one in a repeated hour. */
+export function zonedInstant(date: string, time: string, timeZone: string): Date | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date)
+  const clock = /^(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(time)
+  if (!match || !clock) return null
+  const [year, month, day] = match.slice(1).map(Number)
+  const [hour, minute, second = 0] = clock.slice(1).map(value => Number(value ?? 0))
+  const wall = Date.UTC(year, month - 1, day, hour, minute, second)
+  const check = new Date(wall)
+  if (check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day || hour > 23 || minute > 59 || second > 59) return null
+  const offset = (instant: number) => {
+    const p = parts(instant, timeZone)!
+    return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - Math.floor(instant / 1000) * 1000
+  }
+  const offsets = [...new Set([offset(wall - 86_400_000), offset(wall), offset(wall + 86_400_000)])]
+  const exact = offsets.map(value => wall - value).filter(instant => offset(instant) === wall - instant)
+  // A time inside the spring-forward gap does not exist; it is read with the earlier offset, so it lands just after the gap.
+  return new Date(exact.length > 0 ? Math.min(...exact) : wall - Math.min(...offsets))
+}
+
 /** “30.11, 13:35” for chart axes, where the year is clear from the range. */
 export function formatDayTime(value: Value, timeZone: string) {
   const p = parts(value, timeZone)
