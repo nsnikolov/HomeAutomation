@@ -254,7 +254,8 @@ Keep manual commands on provider pages and behind explicit authorization. Record
 - **Overnight 0092 (2026-12-19)**:
   - lint and type-check clean; Vitest 310 passed; build passed; Playwright e2e 51/51 (axe: no violations on 12 pages).
   - Backend: 365 + 98 passed without fixtures, and 392 + 98 with the logical fixture on a throwaway MySQL 8.0.46. With all fixtures (point 2), 435 + 104 passed on MySQL 8.4 (Linux container) and on 8.0.46 (Windows).
-  - Not run: CI on GitHub, the Linux e2e rehearsal (the C: drive filled up; Docker Desktop is read-only with 502 and needs a manual cleanup, see the progress file), and axe on open editors and dialogs.
+  - Later the same day, after space was freed: all backend tests passed on Linux (`dotnet/sdk:10.0` with `mysql:8.4.13` and every fixture, as in CI), 435 + 104 with none skipped.
+  - Not run: CI on GitHub (no push). E2E under Linux cannot run on this machine, because Chromium and Firefox crash on start (SIGSEGV) in the Docker VM (WSL kernel 6.18.58). axe was not run on open editors and dialogs.
   - No NAS, deploy, production database or device was touched.
 
 - **Deploy CR fix 0091 (2026-12-19)** — `tests/synology-deploy.tests.ps1` passed under Windows PowerShell 5.1: LF-only scripts for all seven NAS steps (`sh -n` with Git's sh), the exact bytes reaching a fake ssh's standard input, argument quoting, exit code and output lines, checksum checks, `-SkipBuild`/`-ImageTag` reuse and refusals. The dry-run output is identical to before. No NAS, Docker or network use.

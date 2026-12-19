@@ -76,3 +76,9 @@
   - `docker image prune`
 - **Локални e2e:** `npm.cmd run e2e` от `src/frontend/home-automation-web` (първия път: `npx playwright install chromium`).
 - **Всички MySQL тестове локално:** `FIXTURE_MYSQL_PORT=3307 FIXTURE_MYSQL_ROOT_PASSWORD=… tests/mysql-fixtures.sh > fixture.env`, после `dotnet test` (виж `docs/development/testing-and-ci.md`). Само срещу временен сървър, никога срещу истинската база.
+
+## Допълнение 2026-12-19 (след освобождаване на място)
+
+- **Backend под Linux** (`dotnet/sdk:10.0` с `mysql:8.4.13` и всички fixtures, като в CI): 435 + 104 минали, 0 пропуснати.
+- **E2E под Linux:** не може да се провери на тази машина. В Docker VM (ядро WSL 6.18.58) Chromium и Firefox падат при стартиране с SIGSEGV, без значение от настройките. Проверката остава за първото пускане на CI в GitHub.
+- Контейнерът `ha-ci-mysql` е изтрит. Изтеглените образи остават; командата за махането им е в прогреса.

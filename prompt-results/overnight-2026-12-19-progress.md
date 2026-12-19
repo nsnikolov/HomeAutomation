@@ -315,3 +315,15 @@
    - На C: в края има ~320 MB свободни. През нощта пак падна до 26 MB без видима причина от тези тестове. Изчистих NuGet HTTP кеша, който се попълва пак при нужда.
 4. **Стаите на NAS-а:** след deploy виж Settings → Стаи. Ако стаите още показват 0, значи не са зададени нито на устройство, нито на логическо устройство. Тогава задай ги от Devices или остави така: данни не съм пипал.
 5. **Без отговор от теб:** `docs/ideas/growatt-local-access.md` остава некомитнат.
+
+## Продължение след освобождаване на място (2026-12-19, сутринта)
+
+Свободно място: 65 GB. Docker Desktop работи отново.
+
+- **Backend под Linux с всички MySQL fixtures:** контейнер `mcr.microsoft.com/dotnet/sdk:10.0` в мрежата на `mysql:8.4.13` (порт 3307), fixtures от `tests/mysql-fixtures.sh`, като в CI. Build: 0 предупреждения. **435 + 104 минали, 0 пропуснати, 0 паднали.** Така точки 3–8 (включително новото броене на стаите) са проверени с пълния набор.
+- **E2E под Linux: не може да се провери локално.**
+  - В образа `mcr.microsoft.com/playwright:v1.66.1-noble` и Chromium, и Firefox падат при самото стартиране с SIGSEGV, още преди да се отвори страница. Node и `npm ci` работят нормално.
+  - Chromium пада и пуснат директно (`--dump-dom`, exit 139). Не помагат `--init`, `--ipc=host`, `seccomp=unconfined`, `--shm-size=1g`, нито изключването на shadow stack/rseq през `GLIBC_TUNABLES`.
+  - Ядрото на Docker VM е WSL `6.18.58.1-microsoft-standard-WSL2`. Проблемът е в локалната среда, не в тестовете: всичките 51 падат по един и същи начин.
+  - GitHub runner-ът е обикновена Ubuntu VM. Първото пускане на CI след push е реалната проверка.
+- **Почистено:** контейнерът `ha-ci-mysql` и томът му са изтрити. Образите (`mysql:8.4`, `dotnet/sdk:10.0`, `playwright:v1.66.1-noble`, `python:3-alpine`) остават за повторни репетиции. Ако искаш да ги махнеш: `docker rmi mysql:8.4 mcr.microsoft.com/dotnet/sdk:10.0 mcr.microsoft.com/playwright:v1.66.1-noble python:3-alpine`.
