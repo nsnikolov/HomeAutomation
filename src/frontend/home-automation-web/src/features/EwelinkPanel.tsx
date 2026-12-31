@@ -21,6 +21,7 @@ import { useViewMode, ViewToggle } from '../shared/ViewToggle'
 import { CardHead, ControlFeedback, Details, ReadingValue, ReadOnlyChip, type Feedback } from './cards/CardParts'
 import { Spinner } from './daikin/icons'
 import { DeviceKindIcon } from './ewelink/icons'
+import { useEnergyHistoryProbe } from './ewelink/EnergyHistoryProbe'
 import { TodayEnergy } from './ewelink/TodayEnergy'
 import { useEwelinkElectricalViewer } from './useEwelinkElectricalViewer'
 
@@ -221,6 +222,7 @@ const EwelinkCard = memo(function EwelinkCard({ device, property, assignable, ma
   const [asking, setAsking] = useState<boolean | null>(null)
   const [askNoConfirmation, setAskNoConfirmation] = useState(false)
   const automation = useDeviceAutomation(property.id, 'ewelink', device.id, device.name)
+  const probe = useEnergyHistoryProbe(property.id, device, property.timeZone)
   const [dismissed, setDismissed] = useState<string | null>(null)
   const result = command.data && command.data.id !== device.relayCommand?.id ? command.data : device.relayCommand
   const own = !!result && result.id === command.data?.id
@@ -281,6 +283,7 @@ const EwelinkCard = memo(function EwelinkCard({ device, property, assignable, ma
       onSelect: () => device.requiresRelayConfirmation ? setAskNoConfirmation(true) : confirmation.mutate(true),
     }] : []),
     ...(device.relayCapable ? automation.items : []),
+    ...(manage && probe.item ? [probe.item] : []),
   ]
   const supported = device.supportedMetrics ?? device.measurements?.map(reading => reading.metric) ?? []
 
@@ -335,6 +338,7 @@ const EwelinkCard = memo(function EwelinkCard({ device, property, assignable, ma
       <p>Командите към {device.name} ще се изпълняват без потвърждение. Продължи?</p>
     </ConfirmDialog>
     {device.relayCapable && automation.dialog}
+    {manage && probe.dialogs}
     {assignable && <AssignHere property={property.id} assign={() => api.assignEwelink(property.id, device.id, null)} />}
     <Details open={detailed} rows={[
       ['Модел', device.model || '—'],

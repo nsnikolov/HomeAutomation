@@ -1,4 +1,4 @@
-import type { DaikinOutcome, DaikinState, DaikinWaterHistory, HeatPumpEnergyResolution, HeatPumpEnergyView, Device, DevicePageKey, DevicePreferences, EwelinkRelayOutcome, EwelinkState, GrowattState, Health, Metric, Point, Property, PropertyState, Room, SensorHistory, SensorPeriod, TuyaState } from './types'
+import type { DaikinOutcome, DaikinState, DaikinWaterHistory, HeatPumpEnergyResolution, HeatPumpEnergyView, Device, DevicePageKey, DevicePreferences, EwelinkEnergyHistoryProbe, EwelinkRelayOutcome, EwelinkState, GrowattState, Health, Metric, Point, Property, PropertyState, Room, SensorHistory, SensorPeriod, TuyaState } from './types'
 import type { DashboardGroup, DashboardSnapshot, DashboardSource } from './types'
 import type { ConfigurationView, DaikinLocalSettings, DaikinLocalSettingsUpdate, ProviderConfigurationUpdate } from './types'
 import type {
@@ -152,6 +152,9 @@ export const api = {
     providerAction<EwelinkRelayOutcome>('ewelink', id, `devices/${device}/relay`, { on, confirmed }),
   setEwelinkRelayWrites: (id: number, device: string, enabled: boolean) =>
     providerAction<void>('ewelink', id, `devices/${device}/relay-preference`, { enabled }),
+  /** One manual hundredDaysKwh request over the account socket; the server stores nothing. */
+  probeEwelinkEnergyHistory: (id: number, device: string) =>
+    providerAction<EwelinkEnergyHistoryProbe>('ewelink', id, `devices/${device}/energy-history-probe`, { confirm: true }),
   tuya: (id: number, signal?: AbortSignal) => request<TuyaState>(`/tuya/${id}`, { signal }),
   tuyaHistory: (id: number, device: string, period: SensorPeriod, signal?: AbortSignal) =>
     request<SensorHistory>(`/tuya/${id}/devices/${device}/sensor-history?period=${period}`, { signal }),

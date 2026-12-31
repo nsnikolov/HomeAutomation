@@ -315,6 +315,12 @@ builder.Services.AddRateLimiter(options =>
         {
             PermitLimit = 240, Window = TimeSpan.FromMinutes(1), QueueLimit = 0
         }));
+    // The manual eWeLink energy-history probe also has its own one-per-device-per-ten-minutes limit in the service.
+    options.AddPolicy("ewelink-probe", context => RateLimitPartition.GetFixedWindowLimiter(
+        MonitoringEndpoints.UserId(context.User), _ => new()
+        {
+            PermitLimit = 10, Window = TimeSpan.FromMinutes(1), QueueLimit = 0
+        }));
 });
 var keyDirectory = builder.Configuration["DataProtection:KeyDirectory"];
 var protection = builder.Services.AddDataProtection().SetApplicationName("HomeAutomation");

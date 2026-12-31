@@ -119,7 +119,8 @@ public sealed partial class EwelinkService
 }
 
 internal sealed class EwelinkSocketWorker(IServiceScopeFactory scopes, EwelinkOptions options, TimeProvider clock,
-    EwelinkElectricalReporting electrical, EwelinkCollectionStats stats, ILogger<EwelinkSocketWorker> logger) : BackgroundService
+    EwelinkElectricalReporting electrical, EwelinkCollectionStats stats, EwelinkSocketLink link, ILogger<EwelinkSocketWorker> logger)
+    : BackgroundService
 {
     private bool Activates => options.LiveElectricalConfigured || options.ElectricalCollectionConfigured;
 
@@ -156,7 +157,7 @@ internal sealed class EwelinkSocketWorker(IServiceScopeFactory scopes, EwelinkOp
                         () => logger.LogInformation("eWeLink WebSocket authenticated."),
                         (id, parameters, at, token) => ReceiveAsync(active.Identity, id, parameters, at, token, trace),
                         token => CheckIdentityAsync(active.Identity, token), ct,
-                        Activates ? (channel, token) => ActivateAsync(active.Identity, channel, token, trace) : null,
+                        (channel, token) => RunChannelAsync(active.Identity, channel, token, trace),
                         trace, logger);
                     failures = 0;
                     delay = EwelinkSocketProtocol.ReconnectDelay(1);
@@ -179,6 +180,22 @@ internal sealed class EwelinkSocketWorker(IServiceScopeFactory scopes, EwelinkOp
             }
             await Task.Delay(delay, clock, ct);
         }
+    }
+
+    /// <summary>
+    /// Publishes the session's command channel for the manual energy-history probe while the socket is authenticated, and
+    /// runs the activation loop when electrical reporting is configured.
+    /// </summary>
+    private async Task RunChannelAsync(EwelinkSocketIdentity identity, EwelinkActivationChannel channel, CancellationToken ct,
+        EwelinkSocketTrace? trace)
+    {
+        link.Attach(identity, channel);
+        try
+        {
+            if (Activates) await ActivateAsync(identity, channel, ct, trace);
+            else await Task.Delay(Timeout.InfiniteTimeSpan, clock, ct);
+        }
+        finally { link.Detach(channel); }
     }
 
     private Task ActivateAsync(EwelinkSocketIdentity identity, EwelinkActivationChannel channel, CancellationToken ct,
@@ -385,35 +402,181 @@ internal static class EwelinkSocketSession
     }
 }
 
+/// <summary>The outcome of one <c>hundredDaysKwh</c> request on the account socket (prompt 0093).</summary>
+internal sealed record EwelinkEnergyHistoryReply(string Status, int? ProviderCode = null, string? Data = null);
+
+/// <summary>
+/// The command channel of one authenticated account socket. It carries <c>uiActive</c> activations and the manual
+/// <c>hundredDaysKwh</c> probe, one at a time: a request holds the channel from its send until its reply arrives or its
+/// wait ends, so a probe and an activation never wait for replies at the same moment and never take each other's reply.
+/// </summary>
 internal sealed class EwelinkActivationChannel(string key, TimeProvider clock, Func<string, CancellationToken, ValueTask> send,
     long handshakeSequence)
 {
-    private sealed record Request(string Device, string Sequence, TaskCompletionSource<int> Reply);
+    internal static readonly TimeSpan ActivationReplyTimeout = TimeSpan.FromSeconds(4);
+    internal static readonly TimeSpan ProbeAcknowledgementTimeout = TimeSpan.FromSeconds(4);
+    internal static readonly TimeSpan ProbeDataTimeout = TimeSpan.FromSeconds(10);
+    /// <summary>How long a probe waits for an activation already waiting for its reply (at most four seconds).</summary>
+    internal static readonly TimeSpan ProbeChannelWait = TimeSpan.FromSeconds(6);
+    internal const int MaximumEnergyHistoryLength = 2048;
+    private sealed record Request(string Device, string Sequence, TaskCompletionSource<int> Reply,
+        TaskCompletionSource<string>? Data = null);
+    private readonly SemaphoreSlim exclusive = new(1, 1);
+    private readonly object sequenceSync = new();
     private Request? pending;
     private long lastSequence = handshakeSequence;
 
+    /// <summary>True while a request waits for its reply.</summary>
+    public bool Busy => exclusive.CurrentCount == 0;
+
+    /// <summary>
+    /// Sends <c>uiActive</c> and returns the acknowledgement code. The channel is held until the reply or for
+    /// <see cref="ActivationReplyTimeout"/>. A channel held by a probe throws <see cref="TimeoutException"/>, which the
+    /// collector treats like a lost acknowledgement (a short per-meter back-off).
+    /// </summary>
     public async Task<Task<int>> SendAsync(string device, CancellationToken ct)
     {
-        lastSequence = Math.Max(lastSequence + 1, clock.GetUtcNow().ToUnixTimeMilliseconds());
-        var sequence = lastSequence.ToString(CultureInfo.InvariantCulture);
-        var request = new Request(device, sequence, new(TaskCreationOptions.RunContinuationsAsynchronously));
+        if (!exclusive.Wait(0, CancellationToken.None)) throw new TimeoutException("The eWeLink command channel is busy.");
+        var request = new Request(device, NextSequence(), new(TaskCreationOptions.RunContinuationsAsynchronously));
         Volatile.Write(ref pending, request);
-        await send(EwelinkSocketProtocol.ActivateElectricalReporting(key, device, sequence), ct);
+        try { await send(EwelinkSocketProtocol.ActivateElectricalReporting(key, device, request.Sequence), ct); }
+        catch
+        {
+            Finish(request);
+            throw;
+        }
+        _ = ReleaseAfterReplyAsync(request);
         return request.Reply.Task;
+    }
+
+    /// <summary>
+    /// Sends <c>{"hundredDaysKwh":"get"}</c> to one device and waits for the acknowledgement (4 s) and the data (10 s in
+    /// all). The data may come in the acknowledgement's <c>config</c> or in a later message for the same device. No retry.
+    /// </summary>
+    public async Task<EwelinkEnergyHistoryReply> RequestEnergyHistoryAsync(string device, CancellationToken ct)
+    {
+        if (!await exclusive.WaitAsync(ProbeChannelWait, ct)) return new("busy");
+        var request = new Request(device, NextSequence(), new(TaskCreationOptions.RunContinuationsAsynchronously),
+            new(TaskCreationOptions.RunContinuationsAsynchronously));
+        Volatile.Write(ref pending, request);
+        try
+        {
+            var started = clock.GetTimestamp();
+            await send(EwelinkSocketProtocol.RequestEnergyHistory(key, device, request.Sequence), ct);
+            int code;
+            try { code = await request.Reply.Task.WaitAsync(ProbeAcknowledgementTimeout, clock, ct); }
+            catch (TimeoutException)
+            {
+                return request.Data!.Task.IsCompletedSuccessfully ? new("ok", null, request.Data.Task.Result) : new("timeout");
+            }
+            if (code == 504) return new("deviceUnavailable", code);
+            if (code != 0) return new("rejected", code);
+            var remaining = ProbeDataTimeout - clock.GetElapsedTime(started);
+            try
+            {
+                var data = await request.Data!.Task.WaitAsync(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, clock, ct);
+                return new("ok", 0, data);
+            }
+            catch (TimeoutException) { return new("noData", 0); }
+        }
+        finally { Finish(request); }
     }
 
     public bool Receive(JsonElement data)
     {
         var request = Volatile.Read(ref pending);
-        if (request is null || EwelinkMapping.Text(data, "sequence", 32) != request.Sequence ||
-            EwelinkMapping.Node(data, "params").ValueKind != JsonValueKind.Undefined ||
-            EwelinkMapping.Text(data, "userAgent", 16) == "device" ||
-            EwelinkMapping.Integer(data, "error") is not { } code ||
-            (EwelinkMapping.Node(data, "deviceid").ValueKind != JsonValueKind.Undefined &&
-                EwelinkMapping.Id(data, "deviceid") != request.Device) ||
-            (EwelinkMapping.Node(data, "apikey").ValueKind != JsonValueKind.Undefined &&
-                EwelinkMapping.Text(data, "apikey", 256) != key))
+        if (request is null) return false;
+        if (IsReply(data, request) is { } code)
+        {
+            if (request.Data is not null && EnergyHistory(EwelinkMapping.Node(data, "config")) is { } inReply)
+                request.Data.TrySetResult(inReply);
+            request.Reply.TrySetResult(code);
+            return true;
+        }
+        if (request.Data is null || EwelinkMapping.Id(data, "deviceid") != request.Device ||
+            (EwelinkMapping.Node(data, "apikey").ValueKind != JsonValueKind.Undefined && EwelinkMapping.Text(data, "apikey", 256) != key))
             return false;
-        return request.Reply.TrySetResult(code);
+        var parameters = EwelinkMapping.Node(data, "params");
+        if ((EnergyHistory(parameters) ?? EnergyHistory(EwelinkMapping.Node(data, "config"))) is not { } separate) return false;
+        request.Data.TrySetResult(separate);
+        // A device update still goes on to normal processing, which ignores this field; a bare data message ends here.
+        return parameters.ValueKind == JsonValueKind.Undefined;
+    }
+
+    private int? IsReply(JsonElement data, Request request) =>
+        EwelinkMapping.Text(data, "sequence", 32) != request.Sequence ||
+        EwelinkMapping.Node(data, "params").ValueKind != JsonValueKind.Undefined ||
+        EwelinkMapping.Text(data, "userAgent", 16) == "device" ||
+        EwelinkMapping.Integer(data, "error") is not { } code ||
+        (EwelinkMapping.Node(data, "deviceid").ValueKind != JsonValueKind.Undefined &&
+            EwelinkMapping.Id(data, "deviceid") != request.Device) ||
+        (EwelinkMapping.Node(data, "apikey").ValueKind != JsonValueKind.Undefined &&
+            EwelinkMapping.Text(data, "apikey", 256) != key)
+            ? null : code;
+
+    private static string? EnergyHistory(JsonElement node) =>
+        EwelinkMapping.Text(node, "hundredDaysKwhData", MaximumEnergyHistoryLength);
+
+    private string NextSequence()
+    {
+        lock (sequenceSync)
+        {
+            lastSequence = Math.Max(lastSequence + 1, clock.GetUtcNow().ToUnixTimeMilliseconds());
+            return lastSequence.ToString(CultureInfo.InvariantCulture);
+        }
+    }
+
+    private async Task ReleaseAfterReplyAsync(Request request)
+    {
+        try { await request.Reply.Task.WaitAsync(ActivationReplyTimeout, clock); }
+        catch (TimeoutException) { }
+        finally { Finish(request); }
+    }
+
+    private void Finish(Request request)
+    {
+        if (Interlocked.CompareExchange(ref pending, null, request) == request) exclusive.Release();
+    }
+}
+
+/// <summary>
+/// The currently authenticated account socket and its command channel, so a browser request can reach it, plus the
+/// manual probe limit (one <c>hundredDaysKwh</c> request per device per ten minutes, in memory).
+/// </summary>
+internal sealed class EwelinkSocketLink(TimeProvider clock)
+{
+    internal static readonly TimeSpan ProbeInterval = TimeSpan.FromMinutes(10);
+    private readonly object sync = new();
+    private readonly Dictionary<string, DateTimeOffset> probes = new(StringComparer.Ordinal);
+    private (EwelinkSocketIdentity Identity, EwelinkActivationChannel Channel)? current;
+
+    public (EwelinkSocketIdentity Identity, EwelinkActivationChannel Channel)? Current { get { lock (sync) return current; } }
+
+    public void Attach(EwelinkSocketIdentity identity, EwelinkActivationChannel channel) { lock (sync) current = (identity, channel); }
+
+    public void Detach(EwelinkActivationChannel channel)
+    {
+        lock (sync) if (current?.Channel == channel) current = null;
+    }
+
+    /// <summary>When the device may be probed again, or null when it may be probed now.</summary>
+    public DateTimeOffset? ProbeBlockedUntil(string device)
+    {
+        lock (sync)
+        {
+            var now = clock.GetUtcNow();
+            return probes.TryGetValue(device, out var last) && last + ProbeInterval > now ? last + ProbeInterval : null;
+        }
+    }
+
+    public void ProbeSent(string device)
+    {
+        lock (sync)
+        {
+            var now = clock.GetUtcNow();
+            foreach (var old in probes.Where(item => item.Value + ProbeInterval <= now).Select(item => item.Key).ToArray())
+                probes.Remove(old);
+            probes[device] = now;
+        }
     }
 }

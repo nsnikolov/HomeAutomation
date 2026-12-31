@@ -959,3 +959,20 @@ h4 { font-size: .94rem; font-weight: 650; }
 .report-settings-link a { display: inline-flex; align-items: center; gap: 6px; color: #0b5e4e; font-weight: 600; }
 .settings-section .automation-settings, .settings-section .report-settings, .settings-section .daikin-local-settings {
   display: grid; gap: 10px; margin: 0; padding: 16px; }
+
+/* eWeLink manual energy-history probe (prompt 0093). */
+.probe-result { display: grid; gap: 10px; font-size: .9rem; }
+.probe-result > p { margin: 0; }
+.probe-totals { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0; }
+.probe-totals div { padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; }
+.probe-totals dt { color: var(--muted); font-size: .8rem; }
+.probe-totals dd { margin: 2px 0 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.probe-raw-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.probe-raw-head > span:first-child { margin-right: auto; color: var(--muted); }
+.probe-raw { display: block; max-height: 96px; overflow: auto; padding: 8px; border-radius: 6px; background: #f3f5f8;
+  font-size: .78rem; overflow-wrap: anywhere; word-break: break-all; }
+.probe-table-wrap { max-height: 360px; overflow: auto; }
+.probe-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.probe-table th, .probe-table td { padding: 4px 8px; border-bottom: 1px solid #e5e9ef; text-align: left; }
+.probe-table th { position: sticky; top: 0; background: #fff; color: var(--muted); font-weight: 600; font-size: .8rem; }
+.probe-table td:nth-child(3) { text-align: right; }

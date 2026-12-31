@@ -165,6 +165,14 @@ internal static class EwelinkEndpoints
             EwelinkRelayCommand command, EwelinkService service, CancellationToken ct) =>
                 service.CommandRelayAsync(User(http), property, device.ToString("N"), command, ct))
             .RequireRateLimiting("session");
+        // Manual, one-off hundredDaysKwh probe (prompt 0093): one socket request, nothing stored. The group filter already
+        // requires the eWeLink operator and antiforgery; the body must confirm explicitly.
+        propertyRoutes.MapPost("/devices/{device:guid}/energy-history-probe", async (HttpContext http, long property, Guid device,
+            EnergyHistoryProbeRequest? request, EwelinkService service, CancellationToken ct) =>
+        {
+            if (request?.Confirm != true) return Results.BadRequest(new { status = "confirmationRequired" });
+            return Results.Ok(await service.ProbeEnergyHistoryAsync(User(http), property, device.ToString("N"), ct));
+        }).RequireRateLimiting("ewelink-probe");
         propertyRoutes.MapPost("/devices/{device:guid}/relay-preference", async (HttpContext http, long property, Guid device,
             RelayPreference preference, EwelinkService service, CancellationToken ct) =>
         {
@@ -185,4 +193,5 @@ internal static class EwelinkEndpoints
     private sealed record RoomAssignment(long? RoomId);
     private sealed record RelayPreference(bool? Enabled);
     private sealed record ElectricalViewer(Guid Tab, bool? Active);
+    private sealed record EnergyHistoryProbeRequest(bool? Confirm);
 }

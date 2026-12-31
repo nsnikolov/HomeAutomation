@@ -36,6 +36,14 @@ internal static class EwelinkSocketProtocol
             @params = new { uiActive = EwelinkElectricalReporting.ActivationSeconds }
         });
 
+    /// <summary>The UIID 5/32 statistics request: the device answers with <c>hundredDaysKwhData</c>. Nothing else is set.</summary>
+    public static string RequestEnergyHistory(string key, string device, string sequence) =>
+        JsonSerializer.Serialize(new
+        {
+            action = "update", apikey = key, deviceid = device, userAgent = "app", sequence,
+            @params = new { hundredDaysKwh = "get" }
+        });
+
     public static TimeSpan? Heartbeat(JsonElement reply, string sequence, string key, DateTimeOffset now)
     {
         var error = EwelinkMapping.Integer(reply, "error");

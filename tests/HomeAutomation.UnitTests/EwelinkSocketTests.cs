@@ -249,6 +249,53 @@ public sealed class EwelinkSocketTests
     }
 
     [Fact]
+    public async Task EnergyHistoryProbeTravelsOverTheSessionSocketAndLeavesDeviceUpdatesToNormalProcessing()
+    {
+        using var socket = new FixtureSocket();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var clock = new SessionClock();
+        var observed = Channel.CreateUnbounded<JsonElement>();
+        var probed = new TaskCompletionSource<EwelinkEnergyHistoryReply>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var session = EwelinkSocketSession.RunAsync(socket, Tokens, "fixture-app", clock, () => { },
+            (_, parameters, _, _) =>
+            {
+                observed.Writer.TryWrite(parameters.Clone());
+                return Task.CompletedTask;
+            }, _ => Task.FromResult(true), stop.Token,
+            async (channel, ct) =>
+            {
+                probed.SetResult(await channel.RequestEnergyHistoryAsync("fixture-device", ct));
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            });
+        using var handshake = JsonDocument.Parse(await socket.Sent.Reader.ReadAsync(stop.Token));
+        socket.Incoming.Writer.TryWrite(JsonSerializer.Serialize(new
+        {
+            error = 0, apikey = AccountKey, sequence = handshake.RootElement.GetProperty("sequence").GetString(),
+            config = new { hb = 0 }
+        }));
+        using var request = JsonDocument.Parse(await socket.Sent.Reader.ReadAsync(stop.Token));
+        var command = request.RootElement;
+        Assert.Equal("fixture-device", command.GetProperty("deviceid").GetString());
+        var parameter = Assert.Single(command.GetProperty("params").EnumerateObject());
+        Assert.Equal(("hundredDaysKwh", "get"), (parameter.Name, parameter.Value.GetString()));
+        var sequence = command.GetProperty("sequence").GetString();
+        socket.Incoming.Writer.TryWrite(JsonSerializer.Serialize(new { deviceid = "fixture-device", sequence = "other", error = 504 }));
+        socket.Incoming.Writer.TryWrite(JsonSerializer.Serialize(new { deviceid = "fixture-device", apikey = AccountKey, sequence, error = 0 }));
+        socket.Incoming.Writer.TryWrite(JsonSerializer.Serialize(new
+        {
+            action = "update", apikey = AccountKey, userAgent = "device", deviceid = "fixture-device",
+            sequence = Now.ToUnixTimeMilliseconds().ToString(), @params = new { hundredDaysKwhData = "010203000000" }
+        }));
+        Assert.Equal(new EwelinkEnergyHistoryReply("ok", 0, "010203000000"), await probed.Task.WaitAsync(stop.Token));
+        var passedOn = await observed.Reader.ReadAsync(stop.Token);
+        Assert.Equal("010203000000", passedOn.GetProperty("hundredDaysKwhData").GetString());
+        // Nothing else was sent: no retry, no other parameter.
+        Assert.False(socket.Sent.Reader.TryRead(out _));
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => session);
+    }
+
+    [Fact]
     public void ElectricalViewingCoalescesTabsRenewalAndReconnectAndExpiresWithoutAViewer()
     {
         var clock = new ElectricalClock();

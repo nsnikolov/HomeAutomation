@@ -404,6 +404,10 @@ public sealed class ApiTests : IClassFixture<ApiTests.Host>
         const string preference = "/api/v1/ewelink/1/devices/00000000000000000000000000000001/relay-preference";
         Assert.Equal(HttpStatusCode.Unauthorized, (await guest.PostAsJsonAsync(preference, new { enabled = true })).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await viewer.PostAsJsonAsync(preference, new { enabled = true })).StatusCode);
+        // The energy-history probe is for the eWeLink account operator only.
+        const string probe = "/api/v1/ewelink/1/devices/00000000000000000000000000000001/energy-history-probe";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await guest.PostAsJsonAsync(probe, new { confirm = true })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await viewer.PostAsJsonAsync(probe, new { confirm = true })).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await viewer.PostAsJsonAsync(
             "/api/v1/ewelink/1/devices/00000000000000000000000000000001/commands", new { operation = "power" })).StatusCode);
     }
@@ -748,6 +752,86 @@ public sealed class ApiTests : IClassFixture<ApiTests.Host>
         Assert.Equal("unverified", timeoutPayload.RootElement.GetProperty("status").GetString());
         Assert.Equal(2, provider.RelayWrites);
         Assert.Equal(1, provider.RelayReads);
+
+        // Manual hundredDaysKwh probe (prompt 0093) over a fixture socket channel: confirmation, eligibility, the budget,
+        // the ten-minute limit, and no relay command or snapshot write (the fixture store refuses SaveAsync).
+        var link = loginHost.Services.GetRequiredService<EwelinkSocketLink>();
+        var probeIdentity = new EwelinkSocketIdentity("viewer", envelope, vault.Open("viewer", "fixture", envelope));
+        var probeFrames = new List<string>();
+        EwelinkActivationChannel probeChannel = null!;
+        probeChannel = new EwelinkActivationChannel("fixture-key", TimeProvider.System, (text, _) =>
+        {
+            probeFrames.Add(text);
+            using var sentFrame = JsonDocument.Parse(text);
+            using var ack = JsonDocument.Parse(JsonSerializer.Serialize(new
+            {
+                error = 0, deviceid = sentFrame.RootElement.GetProperty("deviceid").GetString(),
+                sequence = sentFrame.RootElement.GetProperty("sequence").GetString(),
+                config = new { hundredDaysKwhData = "010203" + "000000" + "0a0b0c" }
+            }));
+            probeChannel.Receive(ack.RootElement);
+            return ValueTask.CompletedTask;
+        }, 0);
+        var meter = relay with { TimeZone = 2 };
+        store.Rows = [new EwelinkRow(relayId, relay.ExternalId, 1, null, JsonSerializer.Serialize(meter)),
+            Candidate("00000000000000000000000000000002", 1, relay with { Shared = true }),
+            Candidate("00000000000000000000000000000003", 1, relay with { Uiid = 181, Model = "THR320D" }),
+            Candidate("00000000000000000000000000000004", 1, relay with { Connectivity = Connectivity.Offline }),
+            Candidate("00000000000000000000000000000005", 2, relay)];
+        // The timed-out relay command above left the account "unavailable", which also refuses the probe.
+        Assert.Equal("socketUnavailable", await Refused(relayId, StatusCodes.Status409Conflict));
+        await store.ReportAsync("viewer", "connected", now, now.AddMinutes(5), default, now);
+        link.Attach(probeIdentity, probeChannel);
+        try
+        {
+            requests = store.Requests;
+            Assert.Equal(StatusCodes.Status400BadRequest, (await Probe(relayId, new { })).Response.StatusCode);
+            Assert.Equal(StatusCodes.Status400BadRequest, (await Probe(relayId, new { confirm = false })).Response.StatusCode);
+            Assert.Equal(StatusCodes.Status400BadRequest, (await Probe(relayId, new { confirm = true }, csrf: false)).Response.StatusCode);
+            Assert.Equal("probeUnsupported", await Refused("00000000000000000000000000000002", StatusCodes.Status409Conflict));
+            Assert.Equal("probeUnsupported", await Refused("00000000000000000000000000000003", StatusCodes.Status409Conflict));
+            Assert.Equal("deviceOffline", await Refused("00000000000000000000000000000004", StatusCodes.Status409Conflict));
+            Assert.Equal("notFound", await Refused("00000000000000000000000000000005", StatusCodes.Status404NotFound));
+            Assert.Empty(probeFrames);
+            Assert.Equal(requests, store.Requests);
+
+            var probed = await Probe(relayId, new { confirm = true });
+            using var probePayload = await JsonDocument.ParseAsync(probed.Response.Body);
+            Assert.Equal((StatusCodes.Status200OK, "ok"),
+                (probed.Response.StatusCode, probePayload.RootElement.GetProperty("status").GetString()));
+            var answer = probePayload.RootElement;
+            Assert.Equal("ok", answer.GetProperty("status").GetString());
+            Assert.Equal("0102030000000a0b0c", answer.GetProperty("raw").GetString());
+            Assert.Equal(3, answer.GetProperty("days").GetArrayLength());
+            Assert.Equal(1.35, answer.GetProperty("days")[0].GetProperty("kwh").GetDouble(), 6);
+            Assert.Equal(11.88, answer.GetProperty("days")[2].GetProperty("kwh").GetDouble(), 6);
+            Assert.Equal(13.23, answer.GetProperty("last7Kwh").GetDouble(), 6);
+            Assert.Equal(2, answer.GetProperty("deviceTimeZone").GetDouble());
+            var frame = JsonDocument.Parse(Assert.Single(probeFrames)).RootElement;
+            Assert.Equal("get", Assert.Single(frame.GetProperty("params").EnumerateObject()).Value.GetString());
+            Assert.Equal(requests + 1, store.Requests);
+
+            var limited = await Probe(relayId, new { confirm = true });
+            Assert.Equal(StatusCodes.Status429TooManyRequests, limited.Response.StatusCode);
+            using var limitedPayload = await JsonDocument.ParseAsync(limited.Response.Body);
+            Assert.Equal("rateLimited", limitedPayload.RootElement.GetProperty("status").GetString());
+            Assert.False(string.IsNullOrEmpty(limited.Response.Headers.RetryAfter));
+            Assert.Single(probeFrames);
+            Assert.Equal(requests + 1, store.Requests);
+            Assert.Equal(2, provider.RelayWrites);
+        }
+        finally { link.Detach(probeChannel); }
+
+        async Task<string?> Refused(string device, int status)
+        {
+            var refused = await Probe(device, new { confirm = true });
+            Assert.Equal(status, refused.Response.StatusCode);
+            using var body = await JsonDocument.ParseAsync(refused.Response.Body);
+            return body.RootElement.GetProperty("status").GetString();
+        }
+
+        Task<HttpContext> Probe(string device, object values, bool csrf = true) =>
+            Post($"/api/v1/ewelink/1/devices/{device}/energy-history-probe", values, true, csrf);
 
         static EwelinkRow Candidate(string id, long? property, EwelinkDevice device) => new(id, id, property, null,
             JsonSerializer.Serialize(device with { ExternalId = id }));

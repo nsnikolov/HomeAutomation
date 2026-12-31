@@ -1,6 +1,6 @@
 # Home Automation development handoff
 
-Updated 2026-12-19 (0092). [AGENTS.md](../AGENTS.md) contains the shared development rules. This file records shipped behavior and the latest verified state. The [roadmap](architecture/08-implementation-roadmap.md) records intended future work.
+Updated 2026-12-31 (0093). [AGENTS.md](../AGENTS.md) contains the shared development rules. This file records shipped behavior and the latest verified state. The [roadmap](architecture/08-implementation-roadmap.md) records intended future work.
 
 ## Current implementation
 
@@ -63,6 +63,16 @@ Updated 2026-12-19 (0092). [AGENTS.md](../AGENTS.md) contains the shared develop
   - **Input:** `DashboardArrange.tsx` reuses the DeviceCardOrder technique (grip with pointer capture and `elementFromPoint`, so mouse, touch and pen; no library). A blue bar marks the drop gap. Keyboard: Space/Enter lifts, arrows move a local draft, Enter drops, Esc cancels; focus follows the grip across groups.
   - **Saving:** each drop PUTs the whole layout through the existing dashboard API, optimistically, under the current revision; the next move waits for the refetch (new revision), and the 10/30 s refetch pauses meanwhile. A failure (409 included) restores the previous order with an error toast. Undo and the order from before the mode re-apply only positions (`applyArrangement`), never older titles or tile settings. After Done with changes the page offers **Върни подредбата от преди режима** again.
   - **Live:** `PUT …/dashboard` now sends the existing `dashboardChanged` SignalR event after a successful save (editor saves too), so other open browsers reload the layout at once.
+- **eWeLink energy-history probe (2026-12-31)** — see [prompt 0093](prompts/0093-ewelink-hundred-days-kwh-probe.md) and [the guide](integrations/ewelink-cloud.md#manual-energy-history-probe-hundreddayskwh). No migration; nothing is stored.
+  - **Probe:** the eWeLink operator opens an owned, online UIID 5/32 meter's ⋯ → **Провери историята (100 дни)…** and confirms. One `{"hundredDaysKwh":"get"}` goes over the open account socket (no HTTP, no second connection) through `POST /api/v1/ewelink/{property}/devices/{device}/energy-history-probe` with `{"confirm":true}`.
+  - **Rules:**
+    - the acknowledgement must come within 4 s and the data within 10 s, with no retry;
+    - the data is accepted in the acknowledgement's `config` or in a later message for the device;
+    - each probe is charged to the regional budget like an activation;
+    - one probe per device per 10 minutes, and the endpoint allows 10 per user per minute (`ewelink-probe`).
+  - **Channel:** `EwelinkActivationChannel` now carries one request awaiting a reply at a time, so `uiActive` and the probe never overlap. `EwelinkSocketLink` publishes the current socket's channel.
+  - **Result:** the raw string, the decoded days (SonoffLAN formula, index 0 assumed today in Europe/Sofia) and the 7/30/100-day totals, plus the device `timeZone`, now kept in the snapshot. The same goes to one Information log line.
+  - **Not tried on a real relay:** the user runs it after a deploy. Automatic collection and storage come in a later prompt if the probe checks out.
 - **Tests, CI and page restyle (2026-12-19, overnight)** — see [prompt 0092](prompts/0092-overnight-tests-ci-page-restyle.md) and the [progress](../prompt-results/overnight-2026-12-19-progress.md). No migration.
   - **Tests:** every backend test runs, including the opt-in MySQL fixtures prepared by `tests/mysql-fixtures.sh` (throwaway server only, never port 3306). `.github/workflows/ci.yml` runs the backend against `mysql:8.4` and the frontend lint (`scripts/lint.mjs`, no dependency), type-check (`src` and `e2e`), Vitest, build and Playwright. See [testing and CI](development/testing-and-ci.md). CI has not run on GitHub yet (no push).
   - **E2E:** `@playwright/test` and `@axe-core/playwright` (the only new dev dependencies). `e2e/*.e2e.ts` runs against `vite preview` with a mocked API (`e2e/support/mock-api.ts`), Europe/Sofia, bg-BG and a fixed clock. Tests fail on unhandled requests or console errors, and commands are mocked (only the request is checked). axe WCAG 2.1 A/AA on 12 pages: no violations at any level.
@@ -250,6 +260,19 @@ Keep manual commands on provider pages and behind explicit authorization. Record
 - Use the [roadmap](architecture/08-implementation-roadmap.md) for new work when requested. Do not treat its future architecture as deployed.
 
 ## Verification baseline
+
+- **eWeLink energy-history probe 0093 (2026-12-31)**:
+  - Release build: 0 warnings.
+  - Windows without fixtures: 390 + 98 passed, three runs in a row.
+  - Linux (`dotnet/sdk:10.0` with a throwaway `mysql:8.4` on port 3307 and every fixture, as in CI): 461 + 104 passed, none skipped. Two test-only timer fixes came after that run and passed on Windows.
+  - New tests cover:
+    - decoding;
+    - the channel's acknowledgement, data, 504, timeout, noData and foreign-reply rules, and exclusivity with `uiActive`;
+    - a fake-socket session;
+    - the endpoint's 400/401/403/404/409/429 and success paths;
+    - a MySQL check that no `telemetry_samples` or `device_energy_days` rows are written.
+  - Frontend: lint, type-check, Vitest 313, build and Playwright 51/51 passed.
+  - No real relay, eWeLink account, NAS or push was involved.
 
 - **Overnight 0092 (2026-12-19)**:
   - lint and type-check clean; Vitest 310 passed; build passed; Playwright e2e 51/51 (axe: no violations on 12 pages).

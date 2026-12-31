@@ -19,7 +19,7 @@ public sealed record EwelinkDeviceView(string Id, string Name, string Model, lon
     IReadOnlyList<Metric>? SocketMetrics = null, bool? ObservedRelay = null, DateTimeOffset? ObservedRelayAt = null,
     ReadingQuality? ObservedRelayQuality = null, EwelinkElectricalStatus? ElectricalReporting = null,
     IReadOnlyList<Metric>? ServerReceivedMetrics = null, long? DeviceId = null, string? Icon = null, bool RelayCapable = false,
-    DeviceEnergyDay? TodayEnergy = null);
+    DeviceEnergyDay? TodayEnergy = null, bool CanProbeEnergyHistory = false);
 public sealed record EwelinkView(string Status, bool Manage, DateTimeOffset? LastSuccess, DateTimeOffset? NextSync,
     IReadOnlyList<EwelinkDeviceView> Devices, IReadOnlyList<EwelinkDeviceView> Unassigned, DateTimeOffset? LastAttempt = null,
     bool CanViewLiveElectrical = false, bool CanConfigureConfirmation = false);
@@ -99,10 +99,13 @@ public sealed partial class EwelinkService
     private readonly TimeProvider clock;
     private readonly IEwelinkRelayAudit relayAudit;
     private readonly EwelinkElectricalReporting? electrical;
+    private readonly EwelinkSocketLink? link;
+    private readonly ILogger<EwelinkService>? logger;
 
     internal EwelinkService(EwelinkOptions options, EwelinkClient client, IEwelinkStore store, EwelinkGate gate,
         EwelinkVault vault, IMonitoringReader permissions, TelemetryWriter writer, TimeProvider clock,
-        IEwelinkRelayAudit relayAudit, EwelinkElectricalReporting? electrical = null)
+        IEwelinkRelayAudit relayAudit, EwelinkElectricalReporting? electrical = null, EwelinkSocketLink? link = null,
+        ILogger<EwelinkService>? logger = null)
     {
         this.options = options;
         this.client = client;
@@ -114,6 +117,8 @@ public sealed partial class EwelinkService
         this.clock = clock;
         this.relayAudit = relayAudit;
         this.electrical = electrical;
+        this.link = link;
+        this.logger = logger;
     }
 
     public static void Register(IServiceCollection services)
@@ -124,6 +129,7 @@ public sealed partial class EwelinkService
             provider.GetService<ProviderGrantVault>()));
         services.AddSingleton<EwelinkElectricalReporting>();
         services.AddSingleton<EwelinkCollectionStats>();
+        services.AddSingleton<EwelinkSocketLink>();
         services.AddScoped<IEwelinkStore, EwelinkStore>();
         services.AddScoped<IEwelinkRelayAudit, EwelinkRelayAudit>();
         services.AddHttpClient<EwelinkClient>(http =>
@@ -136,7 +142,8 @@ public sealed partial class EwelinkService
             provider.GetRequiredService<EwelinkClient>(), provider.GetRequiredService<IEwelinkStore>(), provider.GetRequiredService<EwelinkGate>(),
             provider.GetRequiredService<EwelinkVault>(), provider.GetRequiredService<IMonitoringReader>(),
             provider.GetRequiredService<TelemetryWriter>(), provider.GetRequiredService<TimeProvider>(),
-            provider.GetRequiredService<IEwelinkRelayAudit>(), provider.GetRequiredService<EwelinkElectricalReporting>()));
+            provider.GetRequiredService<IEwelinkRelayAudit>(), provider.GetRequiredService<EwelinkElectricalReporting>(),
+            provider.GetRequiredService<EwelinkSocketLink>(), provider.GetRequiredService<ILogger<EwelinkService>>()));
         services.AddHostedService<EwelinkWorker>();
         services.AddHostedService<EwelinkSocketWorker>();
     }
@@ -174,7 +181,9 @@ public sealed partial class EwelinkService
                     RelayControlStatus = control,
                     ElectricalReporting = (options.LiveElectricalConfigured || options.ElectricalCollectionConfigured) &&
                         EwelinkElectricalReporting.IsMeter(device)
-                        ? electrical?.Status(device) : null
+                        ? electrical?.Status(device) : null,
+                    // The manual hundredDaysKwh probe (prompt 0093): the operator, an owned UIID 5/32 meter, the socket enabled.
+                    CanProbeEnergyHistory = options.EnableWebSocket && EwelinkElectricalReporting.IsMeter(device)
                 };
             }
             assigned.Add(view);

@@ -121,6 +121,16 @@ export type EwelinkDevice = {
   icon?: string | null
   /** Today's stored energy (property-local day), recomputed about every 15 minutes from stored telemetry. */
   todayEnergy?: DeviceEnergyDay | null
+  /** The eWeLink account operator may run the manual hundredDaysKwh probe on this owned UIID 5/32 meter. */
+  canProbeEnergyHistory?: boolean
+}
+/** One manual hundredDaysKwh probe. Dates assume that index 0 is today in Europe/Sofia. Nothing of it is stored. */
+export type EwelinkEnergyHistoryProbe = {
+  status: 'ok' | 'deviceUnavailable' | 'rejected' | 'timeout' | 'noData' | 'busy' | 'invalidData'
+  providerCode: number | null; raw: string | null; length: number | null
+  days: { index: number; date: string; group: string; kwh: number }[]
+  last7Kwh: number | null; last30Kwh: number | null; last100Kwh: number | null
+  decodeError: string | null; dateAssumption: string; deviceTimeZone: number | null; requestedAt: string
 }
 /** measured = device energy counter; estimated = active power integrated over covered time (coverage of the elapsed day). */
 export type DeviceEnergyDay = {

@@ -173,6 +173,86 @@ public sealed class EwelinkCollectionMySqlTests
         }
     }
 
+    /// <summary>
+    /// Prompt 0093: the manual hundredDaysKwh probe charges one request and writes nothing else: no telemetry, no
+    /// device_energy_days, no snapshot change, even when the data arrives as a device update that goes on to ingestion.
+    /// </summary>
+    [CollectionMySqlFact]
+    public async Task EnergyHistoryProbeWritesNoTelemetryAndNoEnergyDays()
+    {
+        var database = await ReadyAsync();
+        var clock = new SettableClock(Start);
+        var store = new EwelinkStore(database, new Migrations(database));
+        var (property, _) = await PropertiesAsync(database);
+        var vault = new EwelinkVault(new EphemeralDataProtectionProvider());
+        var tokens = new EwelinkTokens("eu", "fixture-access", "fixture-refresh", Start.AddDays(1), Start.AddDays(2), AccountKey);
+        var envelope = vault.Seal(Owner, App, tokens);
+        await store.SaveTokensAsync(Owner, envelope, default);
+        await store.ReportAsync(Owner, "connected", Start, Start.AddMinutes(5), default, Start);
+        await DeviceAsync(store, Meter("meter-a") with { TimeZone = 2 }, property);
+        var row = (await store.DevicesAsync(Owner, default)).Single();
+
+        var options = new EwelinkOptions { AppId = App, EnableWebSocket = true, PollMinutes = 5 };
+        var link = new EwelinkSocketLink(clock);
+        using var http = new HttpClient(new RefusingHandler());
+        using var gate = new EwelinkGate();
+        var service = new EwelinkService(options, new EwelinkClient(http, options, clock, new EwelinkPace(clock), store: store),
+            store, gate, vault, new MonitoringReader(database, clock, new(), new()), new TelemetryWriter(database, clock), clock,
+            new EwelinkRelayAudit(database), new EwelinkElectricalReporting(clock, options), link);
+        var identity = new EwelinkSocketIdentity(Owner, envelope, tokens);
+        var sent = new List<string>();
+        EwelinkActivationChannel channel = null!;
+        channel = new EwelinkActivationChannel(AccountKey, clock, (text, _) =>
+        {
+            sent.Add(text);
+            using var request = JsonDocument.Parse(text);
+            using var ack = JsonDocument.Parse(JsonSerializer.Serialize(new
+            {
+                error = 0, apikey = AccountKey, deviceid = "meter-a", sequence = request.RootElement.GetProperty("sequence").GetString()
+            }));
+            Assert.True(channel.Receive(ack.RootElement));
+            using var update = JsonDocument.Parse(JsonSerializer.Serialize(new
+            {
+                action = "update", apikey = AccountKey, userAgent = "device", deviceid = "meter-a",
+                @params = new { hundredDaysKwhData = "010203000000" }
+            }));
+            // A device update is passed on to normal processing; the field maps to no measurement.
+            Assert.False(channel.Receive(update.RootElement));
+            return ValueTask.CompletedTask;
+        }, Start.ToUnixTimeMilliseconds());
+        link.Attach(identity, channel);
+        var before = await CountsAsync();
+
+        var result = await service.ProbeEnergyHistoryAsync(Owner, property, row.Id, default);
+        Assert.Equal("ok", result.Status);
+        Assert.Equal("010203000000", result.Raw);
+        Assert.Equal([1.35, 0], result.Days.Select(day => day.Kwh));
+        Assert.Equal(2, result.DeviceTimeZone);
+        Assert.Single(sent);
+        using (var parameters = JsonDocument.Parse("""{"hundredDaysKwhData":"010203000000"}"""))
+            Assert.Null(await service.IngestSocketEventAsync(identity, "meter-a", parameters.RootElement.Clone(),
+                new(Start, EwelinkSocketTimeSource.ServerReceived), default, null));
+
+        var after = await CountsAsync();
+        Assert.Equal(before with { Requests = before.Requests + 1 }, after);
+        Assert.Equal(0, after.Samples);
+        Assert.Equal(0, after.EnergyDays);
+        Assert.Equal(row.Snapshot, (await store.DevicesAsync(Owner, default)).Single().Snapshot);
+        var limited = await Assert.ThrowsAsync<EwelinkFailure>(() => service.ProbeEnergyHistoryAsync(Owner, property, row.Id, default));
+        Assert.Equal(("rateLimited", Start.AddMinutes(10)), (limited.Status, limited.RetryAt));
+        Assert.Equal(after, await CountsAsync());
+
+        async Task<(long Samples, long EnergyDays, long Requests)> CountsAsync()
+        {
+            await using var db = await database.OpenAsync(default);
+            return await db.QuerySingleAsync<(long, long, long)>("""
+                SELECT (SELECT COUNT(*) FROM telemetry_samples h JOIN telemetry_series s ON s.id=h.series_id WHERE s.property_id=@property),
+                       (SELECT COUNT(*) FROM device_energy_days WHERE property_id=@property),
+                       (SELECT COALESCE(SUM(requests),0) FROM ewelink_request_days)
+                """, new { property });
+        }
+    }
+
     private static EwelinkDevice Meter(string id) => new(id, "Fixture " + id, "PSF-X67", "", false, Connectivity.Online,
         Start, true, false, Start, Uiid: 32);
 

@@ -515,6 +515,8 @@ public sealed partial class EwelinkService
             var current = (await store.DevicesAsync(identity.Owner, ct)).SingleOrDefault(row => row.Id == target.Id);
             if (current?.PropertyId != property || !EligibleMeter(current.Device) ||
                 !electrical!.IsDue(current.ExternalId, electrical.IsViewed(identity.Owner, property))) return null;
+            // A manual energy-history probe holds the channel for up to ten seconds; this meter waits for the next tick.
+            if (channel.Busy) return null;
             await client.ReserveElectricalActivationAsync(identity.Tokens.Region, ct);
             if (!electrical!.TryStart(identity.Owner, property, current.ExternalId)) return null;
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4), clock);

@@ -16,7 +16,7 @@ internal sealed record EwelinkMeasurement(double Value, DateTimeOffset ReceivedA
 internal sealed record EwelinkDevice(string ExternalId, string Name, string Model, string Brand, bool Shared,
     Connectivity Connectivity, DateTimeOffset SeenAt, bool HasRelay, bool? Relay, DateTimeOffset? RelayAt,
     IReadOnlyDictionary<Metric, EwelinkMeasurement>? Measurements = null, string? SensorType = null,
-    int? Uiid = null, bool? SocketRelay = null, DateTimeOffset? SocketRelayAt = null)
+    int? Uiid = null, bool? SocketRelay = null, DateTimeOffset? SocketRelayAt = null, double? TimeZone = null)
 {
     // Confirmation is a device setting (devices.require_confirmation, migration 022). Older snapshots may still carry a
     // ProtectedRelay property; it is ignored on read.
@@ -85,7 +85,10 @@ internal static class EwelinkMapping
         return new(id, name,
             model,
             Text(data, "brandName", 64) ?? "", type == 2, online, received, relay.HasValue,
-            live ? relay : null, live ? received : null, measurements, sensor, uiid);
+            live ? relay : null, live ? received : null, measurements, sensor, uiid,
+            // The device's own time zone setting (hours from UTC), shown with the energy-history probe; never used for dates.
+            TimeZone: Node(parameters, "timeZone") is { ValueKind: JsonValueKind.Number } zone && zone.TryGetDouble(out var hours) &&
+                hours is >= -14 and <= 14 ? hours : null);
     }
 
     public static EwelinkDevice Merge(EwelinkDevice next, EwelinkDevice? previous)
@@ -114,7 +117,7 @@ internal static class EwelinkMapping
             }
             next = next with { Measurements = merged.Count == 0 ? null : merged };
         }
-        next = next with { SensorType = sensor };
+        next = next with { SensorType = sensor, TimeZone = next.TimeZone ?? previous?.TimeZone };
         return next.RelayAt is not null ? next : next with
         {
             HasRelay = next.HasRelay || previous?.HasRelay == true, Relay = previous?.Relay, RelayAt = previous?.RelayAt,

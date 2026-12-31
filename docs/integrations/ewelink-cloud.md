@@ -21,7 +21,7 @@ A read-only inventory query on 2026-11-23 found five PSF-X67 devices and one THR
 | --- | --- | --- |
 | Thermostat UIIDs 15 and 181 | `params.currentTemperature`, `params.currentHumidity`, `params.sensorType` | Decimal strings in °C and % RH with no divider. Exact THR320D and THR316D models can select the thermostat parser if UIID is omitted. Known probe metadata preserves supported rows when a value is missing. Humidity requires a relative-humidity probe, which excludes soil moisture and temperature-only probes. |
 | Meter UIIDs 5 and 32 | `params.power`, `params.voltage`, `params.current` | Decimal strings already in W, V and A. Each row requires an actual recognized measurement. A previously verified reading can remain visible as last known. |
-| Energy | `oneKwhData`, `hundredDaysKwhData` in the UIID 5/32 protocol | CoolKit documents an interval counter and a separate device-request response for daily history. A verified passive daily counter or lifetime total is unavailable for this account. Daily history needs a `hundredDaysKwh` request sent to the device, which the read-only adapter never sends. Since prompt 0075, cards show **Днес** from `device_energy_days`: History's integration of stored active-power reports over covered time, recomputed about every 15 minutes, labelled as an estimate with its coverage (a number only at 50% coverage or more). A device energy counter series would be preferred as measured energy. |
+| Energy | `oneKwhData`, `hundredDaysKwhData` in the UIID 5/32 protocol | CoolKit documents an interval counter and a separate device-request response for daily history. A verified passive daily counter or lifetime total is unavailable for this account. Daily history needs a `hundredDaysKwh` request sent to the device, which the adapter sends only from the manual [energy-history probe](#manual-energy-history-probe-hundreddayskwh). Since prompt 0075, cards show **Днес** from `device_energy_days`: History's integration of stored active-power reports over covered time, recomputed about every 15 minutes, labelled as an estimate with its coverage (a number only at 50% coverage or more). A device energy counter series would be preferred as measured energy. |
 
 The adapter reads numeric values from online snapshots. Cards show only supported rows and distinguish Unavailable from last known values. Unchanged values keep their original receipt time because the inventory API supplies no verified per-measurement timestamp. The adapter writes no numeric history from these snapshots. The existing inventory poll already supplied the installed THR320D values, so a dedicated status call is unnecessary. For an account that omits those fields, CoolKit documents a separate authorized GET `/v2/device/thing/status` that can request `currentTemperature`, `currentHumidity` and `sensorType` for a discovered device. Coverage through that endpoint would need separate verification; it is outside ordinary polling. [CoolKit UIID protocols](https://github.com/CoolKit-Technologies/eWeLink-API/blob/main/en/UIIDProtocol.md) · [Sonoff TH Elite](https://sonoff.tech/en-us/products/sonoff-th-elite-smart-temperature-and-humidity-monitoring-switch) · [CoolKit device status](https://github.com/CoolKit-Technologies/eWeLink-API/blob/main/en/OAuth2.0.md#get-device-or-group-status)
 
@@ -148,6 +148,31 @@ dotnet user-secrets set 'Ewelink:PollMinutes' '5' --project src/backend/HomeAuto
 ```
 
 The environment variable `Ewelink__PollMinutes` takes precedence over User Secrets. Update it in the backend launcher or process environment, or remove it to use the underlying configuration.
+
+## Manual energy-history probe (hundredDaysKwh)
+
+A one-off check, added in [prompt 0093](../prompts/0093-ewelink-hundred-days-kwh-probe.md), of whether a PSF-X67 meter answers the UIID 5/32 statistics request correctly. It is manual only. Nothing collects it on a schedule, and **nothing is written to the database**: no telemetry, no `device_energy_days`, no snapshot change.
+
+- **Where:** eWeLink page → an assigned meter's ⋯ menu → **Провери историята (100 дни)…**, then a confirmation („Ще бъде изпратена една заявка за статистика към това реле. Нищо не се записва.“).
+- **Who and which devices:** only the eWeLink account operator. The device must be owned (not shared), use UIID 5 or 32, be online with a fresh inventory, and be assigned to a property the operator can read. Anything else is refused before sending: `probeUnsupported`, `deviceOffline`, `notFound`, `forbidden`.
+- **What is sent:** one WebSocket `update` with `params: {"hundredDaysKwh":"get"}` over the existing authenticated account socket (`Ewelink:EnableWebSocket`). The probe never uses HTTP or a second connection, and sends no other parameter, relay command or `oneKwh`. Without an open socket the answer is `socketUnavailable`.
+- **Serialization:** the probe and `uiActive` share one command channel, which carries one request waiting for a reply at a time. A probe waits up to 6 s for an activation's acknowledgement (at most 4 s); an activation skips its turn while a probe waits.
+- **Budget and limits:**
+  - each probe is charged to the regional request budget, like an activation (daily electrical share, one-second pacing);
+  - one probe per device per 10 minutes, in memory, so a second one answers `rateLimited` with `Retry-After`;
+  - the endpoint is also limited per user to 10 requests per minute.
+- **Waits:** an acknowledgement within 4 s, the data within 10 s in all. There is no retry.
+- **Where the data can arrive:** in the acknowledgement's `config.hundredDaysKwhData`, or in a later message for the same device (`params` or `config`). A later device update still goes on to normal ingestion, which ignores the field. Replies with another sequence, device or account key are ignored.
+- **Outcomes:** `ok`, `deviceUnavailable` (CoolKit 504), `rejected` (another code, shown), `timeout` (no acknowledgement), `noData`, `busy`, `invalidData`.
+- **Decoding (SonoffLAN, unconfirmed for PSF-X67):** six hexadecimal characters per day, so 100 days are 600 characters. A group `g` gives `int(g[0..1], 16) + int(g[3] + g[5], 16) / 100` kWh. An empty or incomplete string, more than 100 days, or non-hexadecimal characters is `invalidData` with the reason; the raw string is still shown.
+- **Dates:** they assume that index 0 is today in Europe/Sofia (the SonoffLAN order). This is an assumption for display only. The device's `timeZone` parameter is shown when the last inventory had it.
+- **Result:**
+  - the raw string with a copy button;
+  - totals for 7, 30 and 100 days;
+  - a table of index, date, kWh and raw group.
+- **Log:** one Information entry with the internal device id and name, length, number of days, 7- and 30-day totals and the raw string. It contains no tokens or account key.
+
+`POST /api/v1/ewelink/{property}/devices/{device}/energy-history-probe` with `{"confirm": true}` (antiforgery required). The route lives under the existing eWeLink group, which enforces membership, the operator and antiforgery. Without `confirm: true` it answers 400.
 
 ## Manual relay control
 

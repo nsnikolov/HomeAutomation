@@ -325,3 +325,92 @@ describe('today energy', () => {
     expect(card.querySelector('.ewelink-today')).toBeNull()
   })
 })
+
+describe('energy history probe (100 days)', () => {
+  const answer = {
+    status: 'ok' as const, providerCode: 0, raw: '010203000000', length: 12, requestedAt: now(),
+    days: [{ index: 0, date: '2026-12-31', group: '010203', kwh: 1.35 }, { index: 1, date: '2026-12-30', group: '000000', kwh: 0 }],
+    last7Kwh: 1.35, last30Kwh: 1.35, last100Kwh: 1.35, decodeError: null, deviceTimeZone: 2,
+    dateAssumption: 'Dates assume that index 0 is today in Europe/Sofia.',
+  }
+
+  it('is offered only to the operator on eligible meters and sends one confirmed request', async () => {
+    const probe = vi.spyOn(api, 'probeEwelinkEnergyHistory').mockResolvedValue(answer)
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    vi.spyOn(api, 'ewelink').mockResolvedValue(state([
+      relay({ canProbeEnergyHistory: true }),
+      relay({ id: 'thermostat', name: 'Thermostat', model: 'THR320D', relayCapable: false, canProbeEnergyHistory: false }),
+    ]))
+    view()
+    fireEvent.click(await screen.findByRole('button', { name: 'Действия за Inverter In' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Провери историята (100 дни)…' }))
+    let dialog = screen.getByRole('dialog', { name: 'Провери историята (100 дни): Inverter In' })
+    expect(dialog).toHaveTextContent('Ще бъде изпратена една заявка за статистика към това реле. Нищо не се записва.')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Отказ' }))
+    expect(probe).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Действия за Inverter In' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Провери историята (100 дни)…' }))
+    dialog = screen.getByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Изпрати заявката' }))
+    const result = await screen.findByRole('dialog', { name: 'Дневни kWh за 100 дни · Inverter In' })
+    expect(probe).toHaveBeenCalledExactlyOnceWith(1, 'inverter')
+    expect(command).not.toHaveBeenCalled()
+    expect(result).toHaveTextContent('7 дни1.35 kWh')
+    expect(result).toHaveTextContent('100 дни1.35 kWh')
+    expect(result).toHaveTextContent('Часова зона на устройството: +2.')
+    const rows = within(result).getAllByRole('row')
+    expect(rows).toHaveLength(3)
+    expect(rows[1]).toHaveTextContent('031.12.20261.35 kWh010203')
+    fireEvent.click(within(result).getByRole('button', { name: 'Копирай суровия низ' }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('010203000000'))
+    expect(await within(result).findByRole('status')).toHaveTextContent('Копирано.')
+
+    // The thermostat has no probe item.
+    fireEvent.click(within(result).getByRole('button', { name: 'Затвори' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Действия за Thermostat' }))
+    expect(screen.queryByRole('menuitem', { name: /Провери историята/ })).not.toBeInTheDocument()
+  })
+
+  it('explains deviceUnavailable and noData results and a rateLimited refusal', async () => {
+    const probe = vi.spyOn(api, 'probeEwelinkEnergyHistory')
+      .mockResolvedValueOnce({ ...answer, status: 'deviceUnavailable', providerCode: 504, raw: null, length: null, days: [],
+        last7Kwh: null, last30Kwh: null, last100Kwh: null })
+      .mockResolvedValueOnce({ ...answer, status: 'noData', raw: null, length: null, days: [], last7Kwh: null, last30Kwh: null, last100Kwh: null })
+      .mockRejectedValueOnce(new ApiError(429, 'rateLimited'))
+    vi.spyOn(api, 'ewelink').mockResolvedValue(state([relay({ canProbeEnergyHistory: true })]))
+    view()
+    async function run() {
+      fireEvent.click(await screen.findByRole('button', { name: 'Действия за Inverter In' }))
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Провери историята (100 дни)…' }))
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Изпрати заявката' }))
+    }
+    await run()
+    let result = await screen.findByRole('dialog', { name: /Дневни kWh/ })
+    expect(within(result).getByRole('alert')).toHaveTextContent('Релето не отговори (CoolKit 504')
+    expect(within(result).queryByRole('table')).not.toBeInTheDocument()
+    fireEvent.keyDown(result, { key: 'Escape' })
+
+    await run()
+    result = await screen.findByRole('dialog', { name: /Дневни kWh/ })
+    expect(within(result).getByRole('alert')).toHaveTextContent('не изпрати данни до 10 секунди')
+    fireEvent.keyDown(result, { key: 'Escape' })
+
+    await run()
+    const confirm = screen.getByRole('dialog', { name: /Провери историята/ })
+    expect(await within(confirm).findByRole('alert')).toHaveTextContent('вече е пускана през последните 10 минути')
+    expect(probe).toHaveBeenCalledTimes(3)
+  })
+
+  it('is not offered to a viewer who is not the operator', async () => {
+    vi.spyOn(api, 'ewelink').mockResolvedValue(state([relay({ canProbeEnergyHistory: true })], { manage: false, canConfigureConfirmation: false }))
+    view()
+    await screen.findByText('Inverter In')
+    const menu = screen.queryByRole('button', { name: 'Действия за Inverter In' })
+    if (menu) {
+      fireEvent.click(menu)
+      expect(screen.queryByRole('menuitem', { name: /Провери историята/ })).not.toBeInTheDocument()
+    }
+  })
+})
