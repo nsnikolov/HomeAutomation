@@ -5,6 +5,7 @@ using HomeAutomation.Domain;
 using HomeAutomation.Infrastructure.Configuration;
 using HomeAutomation.Infrastructure.MySql;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -101,11 +102,13 @@ public sealed partial class EwelinkService
     private readonly EwelinkElectricalReporting? electrical;
     private readonly EwelinkSocketLink? link;
     private readonly ILogger<EwelinkService>? logger;
+    private readonly IEwelinkEnergyArchive? archive;
+    private readonly EwelinkEnergyHistoryOptions historyOptions;
 
     internal EwelinkService(EwelinkOptions options, EwelinkClient client, IEwelinkStore store, EwelinkGate gate,
         EwelinkVault vault, IMonitoringReader permissions, TelemetryWriter writer, TimeProvider clock,
         IEwelinkRelayAudit relayAudit, EwelinkElectricalReporting? electrical = null, EwelinkSocketLink? link = null,
-        ILogger<EwelinkService>? logger = null)
+        ILogger<EwelinkService>? logger = null, IEwelinkEnergyArchive? archive = null, EwelinkEnergyHistoryOptions? historyOptions = null)
     {
         this.options = options;
         this.client = client;
@@ -119,6 +122,8 @@ public sealed partial class EwelinkService
         this.electrical = electrical;
         this.link = link;
         this.logger = logger;
+        this.archive = archive;
+        this.historyOptions = historyOptions ?? new();
     }
 
     public static void Register(IServiceCollection services)
@@ -130,6 +135,10 @@ public sealed partial class EwelinkService
         services.AddSingleton<EwelinkElectricalReporting>();
         services.AddSingleton<EwelinkCollectionStats>();
         services.AddSingleton<EwelinkSocketLink>();
+        services.AddSingleton(provider => provider.GetService<IConfiguration>()?.GetSection("EwelinkEnergyHistory")
+            .Get<EwelinkEnergyHistoryOptions>() ?? new EwelinkEnergyHistoryOptions());
+        services.AddScoped<IEwelinkEnergyArchive, EwelinkEnergyArchive>();
+        services.AddScoped<EwelinkEnergyArchive>();
         services.AddScoped<IEwelinkStore, EwelinkStore>();
         services.AddScoped<IEwelinkRelayAudit, EwelinkRelayAudit>();
         services.AddHttpClient<EwelinkClient>(http =>
@@ -143,9 +152,11 @@ public sealed partial class EwelinkService
             provider.GetRequiredService<EwelinkVault>(), provider.GetRequiredService<IMonitoringReader>(),
             provider.GetRequiredService<TelemetryWriter>(), provider.GetRequiredService<TimeProvider>(),
             provider.GetRequiredService<IEwelinkRelayAudit>(), provider.GetRequiredService<EwelinkElectricalReporting>(),
-            provider.GetRequiredService<EwelinkSocketLink>(), provider.GetRequiredService<ILogger<EwelinkService>>()));
+            provider.GetRequiredService<EwelinkSocketLink>(), provider.GetRequiredService<ILogger<EwelinkService>>(),
+            provider.GetRequiredService<IEwelinkEnergyArchive>(), provider.GetRequiredService<EwelinkEnergyHistoryOptions>()));
         services.AddHostedService<EwelinkWorker>();
         services.AddHostedService<EwelinkSocketWorker>();
+        services.AddHostedService<EwelinkEnergyArchiveWorker>();
     }
 
     public bool IsSupportedRegion(string? region) => EwelinkClient.Host(region) is not null;

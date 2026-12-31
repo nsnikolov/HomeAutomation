@@ -767,7 +767,7 @@ public sealed class ApiTests : IClassFixture<ApiTests.Host>
             {
                 error = 0, deviceid = sentFrame.RootElement.GetProperty("deviceid").GetString(),
                 sequence = sentFrame.RootElement.GetProperty("sequence").GetString(),
-                config = new { hundredDaysKwhData = "010203" + "000000" + "0a0b0c" }
+                config = new { hundredDaysKwhData = "0a0603" + "000000" + "0e0606" }
             }));
             probeChannel.Receive(ack.RootElement);
             return ValueTask.CompletedTask;
@@ -801,11 +801,13 @@ public sealed class ApiTests : IClassFixture<ApiTests.Host>
                 (probed.Response.StatusCode, probePayload.RootElement.GetProperty("status").GetString()));
             var answer = probePayload.RootElement;
             Assert.Equal("ok", answer.GetProperty("status").GetString());
-            Assert.Equal("0102030000000a0b0c", answer.GetProperty("raw").GetString());
+            Assert.Equal("0a06030000000e0606", answer.GetProperty("raw").GetString());
+            Assert.Equal(14.66, answer.GetProperty("closedKwh").GetDouble(), 6);
+            Assert.False(answer.GetProperty("archived").GetBoolean());
             Assert.Equal(3, answer.GetProperty("days").GetArrayLength());
-            Assert.Equal(1.35, answer.GetProperty("days")[0].GetProperty("kwh").GetDouble(), 6);
-            Assert.Equal(11.88, answer.GetProperty("days")[2].GetProperty("kwh").GetDouble(), 6);
-            Assert.Equal(13.23, answer.GetProperty("last7Kwh").GetDouble(), 6);
+            Assert.Equal(10.63, answer.GetProperty("days")[0].GetProperty("kwh").GetDouble(), 6);
+            Assert.Equal(14.66, answer.GetProperty("days")[2].GetProperty("kwh").GetDouble(), 6);
+            Assert.Equal(25.29, answer.GetProperty("last7Kwh").GetDouble(), 6);
             Assert.Equal(2, answer.GetProperty("deviceTimeZone").GetDouble());
             var frame = JsonDocument.Parse(Assert.Single(probeFrames)).RootElement;
             Assert.Equal("get", Assert.Single(frame.GetProperty("params").EnumerateObject()).Value.GetString());

@@ -328,10 +328,10 @@ describe('today energy', () => {
 
 describe('energy history probe (100 days)', () => {
   const answer = {
-    status: 'ok' as const, providerCode: 0, raw: '010203000000', length: 12, requestedAt: now(),
-    days: [{ index: 0, date: '2026-12-31', group: '010203', kwh: 1.35 }, { index: 1, date: '2026-12-30', group: '000000', kwh: 0 }],
-    last7Kwh: 1.35, last30Kwh: 1.35, last100Kwh: 1.35, decodeError: null, deviceTimeZone: 2,
-    dateAssumption: 'Dates assume that index 0 is today in Europe/Sofia.',
+    status: 'ok' as const, providerCode: 0, raw: '0a06030e0606', length: 12, requestedAt: now(),
+    days: [{ index: 0, date: '2026-12-31', group: '0a0603', kwh: 10.63 }, { index: 1, date: '2026-12-30', group: '0e0606', kwh: 14.66 }],
+    last7Kwh: 25.29, last30Kwh: 25.29, last100Kwh: 25.29, decodeError: null, deviceTimeZone: 2, closedKwh: 14.66, archived: false,
+    dateRule: 'Index 0 is today (still open) in the property time zone; index i is today minus i days.',
   }
 
   it('is offered only to the operator on eligible meters and sends one confirmed request', async () => {
@@ -346,7 +346,7 @@ describe('energy history probe (100 days)', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Действия за Inverter In' }))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Провери историята (100 дни)…' }))
     let dialog = screen.getByRole('dialog', { name: 'Провери историята (100 дни): Inverter In' })
-    expect(dialog).toHaveTextContent('Ще бъде изпратена една заявка за статистика към това реле. Нищо не се записва.')
+    expect(dialog).toHaveTextContent('Ще бъде изпратена една заявка за статистика към това реле. Затворените дни се записват само ако архивът на дневната енергия е включен.')
     fireEvent.click(within(dialog).getByRole('button', { name: 'Отказ' }))
     expect(probe).not.toHaveBeenCalled()
 
@@ -357,14 +357,18 @@ describe('energy history probe (100 days)', () => {
     const result = await screen.findByRole('dialog', { name: 'Дневни kWh за 100 дни · Inverter In' })
     expect(probe).toHaveBeenCalledExactlyOnceWith(1, 'inverter')
     expect(command).not.toHaveBeenCalled()
-    expect(result).toHaveTextContent('7 дни1.35 kWh')
-    expect(result).toHaveTextContent('100 дни1.35 kWh')
+    expect(result).toHaveTextContent('7 дни25.29 kWh')
+    expect(result).toHaveTextContent('100 дни25.29 kWh')
+    expect(result).toHaveTextContent('Затворени дни14.66 kWh')
+    expect(result).toHaveTextContent('Нищо не е записано: архивът на дневната енергия е изключен.')
+    expect(result).not.toHaveTextContent('SonoffLAN')
     expect(result).toHaveTextContent('Часова зона на устройството: +2.')
     const rows = within(result).getAllByRole('row')
     expect(rows).toHaveLength(3)
-    expect(rows[1]).toHaveTextContent('031.12.20261.35 kWh010203')
+    expect(rows[1]).toHaveTextContent('031.12.202610.63 kWh0a0603')
+    expect(rows[2]).toHaveTextContent('130.12.202614.66 kWh0e0606')
     fireEvent.click(within(result).getByRole('button', { name: 'Копирай суровия низ' }))
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith('010203000000'))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('0a06030e0606'))
     expect(await within(result).findByRole('status')).toHaveTextContent('Копирано.')
 
     // The thermostat has no probe item.

@@ -4,6 +4,7 @@ using HomeAutomation.Domain;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using HomeAutomation.Infrastructure.Ewelink;
 using MySqlConnector;
 using static HomeAutomation.Infrastructure.MySql.Database;
 
@@ -240,9 +241,13 @@ public sealed class EnergyReports(Database database, TimeProvider clock, ITeleme
             SELECT id, COALESCE(display_name, name) FROM devices
             WHERE property_id = @property AND retired_at_utc IS NULL AND inventory_key LIKE 'ewelink:%' ORDER BY id
             """, ct, new { property }));
-        foreach (var (id, name) in relays)
+        var relayList = relays.ToArray();
+        // The relay's own daily history (migration 032) for a closed day; empty before that migration.
+        var measured = await EwelinkEnergyArchive.MeasuredAsync(db, relayList.Select(relay => relay.Id).ToArray(), date, date, ct);
+        foreach (var (id, name) in relayList)
         {
-            var energy = await DeviceEnergyDays.ComputeAsync(property, id, date, zone, history, now, ct);
+            var energy = await DeviceEnergyDays.ComputeAsync(property, id, date, zone, history, now, ct,
+                measured.TryGetValue((id, date), out var daily) ? daily : null);
             devices.Add(new EnergyDeviceDay(id, name, "ewelink", energy.Kwh is { } kwh
                 ? new EnergyAmount((double)kwh, energy.Source == "measured" ? "measured" : "estimated", energy.Source == "measured" ? null : energy.Coverage,
                     energy.Status == "incomplete")

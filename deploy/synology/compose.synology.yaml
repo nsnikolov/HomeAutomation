@@ -89,6 +89,8 @@ services:
       ConfigurationVault__Providers__tuya__Source: Vault
       # The LAN units are in Sturgel; the NAS cannot reach them (see the subnet note in the guide).
       DaikinLocal__Enabled: "false"
+      # Daily archive of the relays' measured kWh (hundredDaysKwh, prompt 0094); off unless .env turns it on.
+      EwelinkEnergyHistory__Enabled: ${HA_EWELINK_ENERGY_HISTORY:-false}
       Simulator__Enabled: "false"
       ReverseProxy__Enabled: ${ReverseProxy__Enabled:-false}
       ReverseProxy__KnownProxies: ${ReverseProxy__KnownProxies:-}

@@ -24,7 +24,7 @@ const outcomes: Record<string, string> = {
 
 const decodeErrors: Record<string, string> = {
   empty: 'празен низ', incompleteData: 'дължината не се дели на 6 (непълен низ)', tooLong: 'повече от 100 дни',
-  invalidCharacters: 'знаци, които не са шестнадесетични',
+  invalidCharacters: 'знаци, които не са шестнадесетични', invalidDigits: 'десетична цифра над 9',
 }
 
 /** Refusals (the request was not sent): the server answers with an error status. */
@@ -60,7 +60,7 @@ export function useEnergyHistoryProbe(property: number, device: EwelinkDevice, t
         setResult(answer)
       }}
       errorText={probeRefusal}>
-      <p>Ще бъде изпратена една заявка за статистика към това реле. Нищо не се записва.</p>
+      <p>Ще бъде изпратена една заявка за статистика към това реле. Затворените дни се записват само ако архивът на дневната енергия е включен.</p>
     </ConfirmDialog>
     <Modal open={!!result} wide title={`Дневни kWh за 100 дни · ${device.name}`} onClose={() => setResult(null)}>
       {result && <ProbeResult result={result} timeZone={timeZone} />}
@@ -87,7 +87,11 @@ export function ProbeResult({ result, timeZone }: { result: EwelinkEnergyHistory
       <div><dt>7 дни</dt><dd>{kwh(result.last7Kwh ?? 0)}</dd></div>
       <div><dt>30 дни</dt><dd>{kwh(result.last30Kwh ?? 0)}</dd></div>
       <div><dt>100 дни</dt><dd>{kwh(result.last100Kwh ?? 0)}</dd></div>
+      {result.closedKwh != null && <div><dt>Затворени дни</dt><dd>{kwh(result.closedKwh)}</dd></div>}
     </dl>}
+    {result.status === 'ok' && <p className="muted">{result.archived
+      ? 'Затворените дни са записани в архива като измерени.'
+      : 'Нищо не е записано: архивът на дневната енергия е изключен.'}</p>}
     {result.raw != null && <>
       <p className="probe-raw-head">
         <span>Суров низ · {result.length} знака · {result.days.length} дни</span>
@@ -97,12 +101,12 @@ export function ProbeResult({ result, timeZone }: { result: EwelinkEnergyHistory
       <code className="probe-raw">{result.raw}</code>
     </>}
     {result.days.length > 0 && <>
-      <p className="muted">Датите предполагат, че първата група е днес (ред по SonoffLAN, непотвърден за PSF-X67); сравни с
-        приложението eWeLink.{result.deviceTimeZone != null && ` Часова зона на устройството: ${result.deviceTimeZone > 0 ? '+' : ''}${result.deviceTimeZone}.`}</p>
+      <p className="muted">Група 0 е днешният ден (още незатворен) в часовата зона на имота; група i е днес − i дни.
+        kWh = b0 + b1/10 + b2/100.{result.deviceTimeZone != null && ` Часова зона на устройството: ${result.deviceTimeZone > 0 ? '+' : ''}${result.deviceTimeZone}.`}</p>
       <div className="probe-table-wrap">
         <table className="probe-table">
           <caption className="sr-only">Дневна консумация по дни, най-новият ден първи</caption>
-          <thead><tr><th scope="col">#</th><th scope="col">Дата (предположение)</th><th scope="col">kWh</th><th scope="col">Сурова група</th></tr></thead>
+          <thead><tr><th scope="col">#</th><th scope="col">Дата</th><th scope="col">kWh</th><th scope="col">Сурова група</th></tr></thead>
           <tbody>{result.days.map(day => <tr key={day.index}>
             <td>{day.index}</td><td>{formatCalendarDate(day.date)}</td><td>{kwh(day.kwh)}</td><td><code>{day.group}</code></td>
           </tr>)}</tbody>

@@ -548,6 +548,7 @@ internal sealed class EwelinkSocketLink(TimeProvider clock)
     internal static readonly TimeSpan ProbeInterval = TimeSpan.FromMinutes(10);
     private readonly object sync = new();
     private readonly Dictionary<string, DateTimeOffset> probes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string Data, DateTimeOffset At)> results = new(StringComparer.Ordinal);
     private (EwelinkSocketIdentity Identity, EwelinkActivationChannel Channel)? current;
 
     public (EwelinkSocketIdentity Identity, EwelinkActivationChannel Channel)? Current { get { lock (sync) return current; } }
@@ -578,5 +579,13 @@ internal sealed class EwelinkSocketLink(TimeProvider clock)
                 probes.Remove(old);
             probes[device] = now;
         }
+    }
+
+    /// <summary>Keeps the data of a successful probe so the daily archive can reuse it on the same local day.</summary>
+    public void ProbeSucceeded(string device, string data, DateTimeOffset at) { lock (sync) results[device] = (data, at); }
+
+    public (string Data, DateTimeOffset At)? LastProbe(string device)
+    {
+        lock (sync) return results.TryGetValue(device, out var result) ? result : null;
     }
 }

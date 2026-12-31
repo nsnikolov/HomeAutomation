@@ -226,7 +226,7 @@ public sealed class EwelinkCollectionMySqlTests
         var result = await service.ProbeEnergyHistoryAsync(Owner, property, row.Id, default);
         Assert.Equal("ok", result.Status);
         Assert.Equal("010203000000", result.Raw);
-        Assert.Equal([1.35, 0], result.Days.Select(day => day.Kwh));
+        Assert.Equal([1.23, 0], result.Days.Select(day => day.Kwh));
         Assert.Equal(2, result.DeviceTimeZone);
         Assert.Single(sent);
         using (var parameters = JsonDocument.Parse("""{"hundredDaysKwhData":"010203000000"}"""))
@@ -250,6 +250,130 @@ public sealed class EwelinkCollectionMySqlTests
                        (SELECT COUNT(*) FROM device_energy_days WHERE property_id=@property),
                        (SELECT COALESCE(SUM(requests),0) FROM ewelink_request_days)
                 """, new { property });
+        }
+    }
+
+    [CollectionMySqlFact]
+    public async Task TheArchiveStoresClosedDaysOnceAndKeepsDeviceValuesOverExports()
+    {
+        var database = await ReadyAsync();
+        var migrations = new Migrations(database);
+        Assert.True(await migrations.VerifyMeasuredEnergyAsync(default));
+        var clock = new SettableClock(Start);
+        var store = new EwelinkStore(database, migrations);
+        var (property, _) = await PropertiesAsync(database);
+        var vault = new EwelinkVault(new EphemeralDataProtectionProvider());
+        var tokens = new EwelinkTokens("eu", "fixture-access", "fixture-refresh", Start.AddDays(1), Start.AddDays(2), AccountKey);
+        var envelope = vault.Seal(Owner, App, tokens);
+        await store.SaveTokensAsync(Owner, envelope, default);
+        await store.ReportAsync(Owner, "connected", Start, Start.AddMinutes(5), default, Start);
+        await DeviceAsync(store, Meter("meter-a") with { TimeZone = 2 }, property);
+        await DeviceAsync(store, Meter("meter-b"), property);
+        // The device rows that the first telemetry write creates in production.
+        await using (var db = await database.OpenAsync(default))
+            await db.ExecuteAsync("""
+                INSERT INTO devices(property_id,inventory_key,name,kind,manufacturer,model)
+                VALUES(@property,CONCAT('ewelink:',UPPER(SHA2(@external,256))),@external,'SmartSwitch','','PSF-X67')
+                """, new[] { new { property, external = "meter-a" }, new { property, external = "meter-b" } });
+        var rows = await store.DevicesAsync(Owner, default);
+        var row = rows.Single(item => item.ExternalId == "meter-a");
+        var device = row.DeviceId ?? throw new InvalidOperationException("The assigned meter has no device row.");
+        var other = rows.Single(item => item.ExternalId == "meter-b").DeviceId!.Value;
+
+        var options = new EwelinkOptions { AppId = App, EnableWebSocket = true, PollMinutes = 5 };
+        var link = new EwelinkSocketLink(clock);
+        var archive = new EwelinkEnergyArchive(database, migrations);
+        using var http = new HttpClient(new RefusingHandler());
+        using var gate = new EwelinkGate();
+        var service = new EwelinkService(options, new EwelinkClient(http, options, clock, new EwelinkPace(clock), store: store),
+            store, gate, vault, new MonitoringReader(database, clock, new(), new()), new TelemetryWriter(database, clock), clock,
+            new EwelinkRelayAudit(database), new EwelinkElectricalReporting(clock, options), link, null, archive,
+            new EwelinkEnergyHistoryOptions { Enabled = true });
+        var identity = new EwelinkSocketIdentity(Owner, envelope, tokens);
+        var sent = new List<string>();
+        EwelinkActivationChannel channel = null!;
+        channel = new EwelinkActivationChannel(AccountKey, clock, (text, _) =>
+        {
+            sent.Add(text);
+            using var request = JsonDocument.Parse(text);
+            using var ack = JsonDocument.Parse(JsonSerializer.Serialize(new
+            {
+                error = 0, apikey = AccountKey, deviceid = "meter-a", sequence = request.RootElement.GetProperty("sequence").GetString(),
+                config = new { hundredDaysKwhData = EwelinkEnergyHistoryTests.LiveRaw }
+            }));
+            Assert.True(channel.Receive(ack.RootElement));
+            return ValueTask.CompletedTask;
+        }, Start.ToUnixTimeMilliseconds());
+        link.Attach(identity, channel);
+
+        // The probe with the archive on: 99 closed days, never today's open day (the fixture property is in UTC).
+        var probe = await service.ProbeEnergyHistoryAsync(Owner, property, row.Id, default);
+        Assert.Equal(("ok", true, 1079.74), (probe.Status, probe.Archived, probe.ClosedKwh));
+        var stored = await StoredAsync(device);
+        Assert.Equal(99, stored.Count);
+        Assert.DoesNotContain(stored, day => day.Date == DateOnly.FromDateTime(Start.UtcDateTime));
+        Assert.Equal((DateOnly.FromDateTime(Start.UtcDateTime).AddDays(-1), 14.66m, "device"), stored[^1]);
+        Assert.Equal(1079.74m, stored.Sum(day => day.Kwh));
+        Assert.All(stored, day => Assert.Equal("device", day.Source));
+        await using (var db = await database.OpenAsync(default))
+            Assert.Equal(2.00m, await db.ExecuteScalarAsync<decimal>(
+                "SELECT DISTINCT device_time_zone FROM device_energy_measured_days WHERE device_id=@device", new { device }));
+
+        // The daily schedule sees today's probe and stores again without a second request; nothing is duplicated.
+        var source = (IEwelinkEnergyArchiveSource)service;
+        var candidates = await source.CandidatesAsync(default);
+        var candidate = Assert.Single(candidates, item => item.DeviceId == device);
+        Assert.True(candidate.Online);
+        Assert.Equal(Start, candidate.LastFetched);
+        clock.Now = Start.AddHours(1);
+        var reused = await source.ArchiveAsync(candidate, default);
+        Assert.Equal(("ok", false), (reused.Status, reused.Sent));
+        Assert.Equal((0, 0, 99), (reused.Saved!.Inserted, reused.Saved.Updated, reused.Saved.Unchanged));
+        Assert.Single(sent);
+        Assert.Equal(99, (await StoredAsync(device)).Count);
+
+        // Export import for the second meter: only the window exported-on − 99 … − 1, dry run first.
+        var exportedOn = new DateOnly(2026, 11, 26);
+        EwelinkMeasuredDay[] export =
+        [
+            new(exportedOn.AddDays(-100), 9m), new(exportedOn.AddDays(-99), 1.5m), new(exportedOn.AddDays(-2), 2.25m),
+            new(exportedOn.AddDays(-1), 3m), new(exportedOn, 4m)
+        ];
+        var dry = await archive.ImportExportAsync(other, export, exportedOn, true, Start, default);
+        Assert.Equal((5, 3, 3, 0, 6.75m, property), (dry.InFile, dry.InWindow, dry.Inserted, dry.AlreadyStored, dry.InsertedKwh, dry.PropertyId));
+        Assert.Empty(await StoredAsync(other));
+        var imported = await archive.ImportExportAsync(other, export, exportedOn, false, Start, default);
+        Assert.Equal(3, imported.Inserted);
+        Assert.All(await StoredAsync(other), day => Assert.Equal("export", day.Source));
+        Assert.Equal(0, (await archive.ImportExportAsync(other, export, exportedOn, false, Start, default)).Inserted);
+        // An export never replaces a device value.
+        var onDevice = await archive.ImportExportAsync(device, [new(exportedOn.AddDays(-1), 99m)], exportedOn, false, Start, default);
+        Assert.Equal((0, 1), (onDevice.Inserted, onDevice.AlreadyStored));
+        Assert.Equal(14.66m, (await StoredAsync(device))[^1].Kwh);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => archive.ImportExportAsync(-1, export, exportedOn, true, Start, default));
+
+        // A device value replaces an export value; a change above 0.005 kWh updates and is reported; within it, unchanged.
+        var replaced = await archive.SaveDeviceDaysAsync(other, property,
+            [new(exportedOn.AddDays(-2), 2.25m), new(exportedOn.AddDays(-1), 3.1m), new(exportedOn.AddDays(-3), 0.4m)], null, Start, default);
+        Assert.Equal((1, 0, 2, 0), (replaced.Inserted, replaced.Updated, replaced.ReplacedExport, replaced.Unchanged));
+        Assert.Empty(replaced.Changed);
+        var later = await archive.SaveDeviceDaysAsync(other, property,
+            [new(exportedOn.AddDays(-2), 2.254m), new(exportedOn.AddDays(-1), 3.2m)], null, Start.AddDays(1), default);
+        Assert.Equal((0, 1, 0, 1), (later.Inserted, later.Updated, later.ReplacedExport, later.Unchanged));
+        Assert.Equal((exportedOn.AddDays(-1), 3.1m, 3.2m), Assert.Single(later.Changed));
+        var final = await StoredAsync(other);
+        Assert.Equal(4, final.Count);
+        Assert.Equal([(exportedOn.AddDays(-99), 1.5m, "export"), (exportedOn.AddDays(-3), 0.4m, "device"),
+            (exportedOn.AddDays(-2), 2.25m, "device"), (exportedOn.AddDays(-1), 3.2m, "device")], final);
+        Assert.Equal(new Dictionary<long, DateTimeOffset> { [device] = Start, [other] = Start.AddDays(1) },
+            await archive.LastFetchedAsync([device, other], default));
+
+        async Task<List<(DateOnly Date, decimal Kwh, string Source)>> StoredAsync(long id)
+        {
+            await using var db = await database.OpenAsync(default);
+            return (await db.QueryAsync<(DateTime Date, decimal Kwh, string Source)>(
+                "SELECT local_date, kwh, source FROM device_energy_measured_days WHERE device_id=@id ORDER BY local_date", new { id }))
+                .Select(day => (DateOnly.FromDateTime(day.Date), day.Kwh, day.Source)).ToList();
         }
     }
 

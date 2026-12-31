@@ -1,6 +1,6 @@
 # Home Automation development handoff
 
-Updated 2026-12-31 (0093). [AGENTS.md](../AGENTS.md) contains the shared development rules. This file records shipped behavior and the latest verified state. The [roadmap](architecture/08-implementation-roadmap.md) records intended future work.
+Updated 2026-12-31 (0094). [AGENTS.md](../AGENTS.md) contains the shared development rules. This file records shipped behavior and the latest verified state. The [roadmap](architecture/08-implementation-roadmap.md) records intended future work.
 
 ## Current implementation
 
@@ -72,7 +72,15 @@ Updated 2026-12-31 (0093). [AGENTS.md](../AGENTS.md) contains the shared develop
     - one probe per device per 10 minutes, and the endpoint allows 10 per user per minute (`ewelink-probe`).
   - **Channel:** `EwelinkActivationChannel` now carries one request awaiting a reply at a time, so `uiActive` and the probe never overlap. `EwelinkSocketLink` publishes the current socket's channel.
   - **Result:** the raw string, the decoded days (SonoffLAN formula, index 0 assumed today in Europe/Sofia) and the 7/30/100-day totals, plus the device `timeZone`, now kept in the snapshot. The same goes to one Information log line.
-  - **Not tried on a real relay:** the user runs it after a deploy. Automatic collection and storage come in a later prompt if the probe checks out.
+  - **Tried live on 2026-12-31 (Inverter In):** it answered with 600 characters. The decoding was then corrected in 0094 (below).
+- **eWeLink measured daily energy archive (2026-12-31)** — see [prompt 0094](prompts/0094-ewelink-measured-daily-energy-archive.md) and [the guide](integrations/ewelink-cloud.md#daily-energy-history-archive).
+  - **Format fixed:** a group is `b0 b1 b2`, kWh = `b0 + b1/10 + b2/100` (b1, b2 are digits 0–9, else `invalidDigits`). Index 0 is today, still open, in the property zone. The live Inverter In string matches the app export for all 99 closed days (1079.74 kWh).
+  - **Migration 032** (optional): `device_energy_measured_days` (device + local date, kWh, source `device`/`export`, fetched/imported/updated times, the relay's `timeZone`). Today is never stored.
+  - **Worker:** `EwelinkEnergyHistory:Enabled` (default false; NAS: `HA_EWELINK_ENERGY_HISTORY=true` → `EwelinkEnergyHistory__Enabled`). It runs at start, hourly and after 00:30 local, never 23:50–00:30. It fetches each eligible meter (the probe's rules) once per local day, one at a time 30 s apart, charged like the probe, retrying hourly up to 3 times a day. Offline meters are skipped with one Information line a day. A probe that succeeded the same day is reused without a request, and with the archive on the probe also stores its days.
+  - **Writes:** insert new days; a device value replaces an export value; a device change over 0.005 kWh updates and logs a Warning. One summary line per fetch.
+  - **Import:** `--import-ewelink-export=<xlsx> --device=<id> --exported-on=yyyy-MM-dd [--dry-run]` (zip and XML readers, no new dependency). It inserts only missing days in exported-on − 99 … − 1 with source `export`. The commands for the four 2026-12-31 exports are in `data/ewelink-exports/README.md` (the files are committed as test data).
+  - **Readers:** `DeviceEnergyDays` takes a closed day's measured value as `measured` with coverage 1 (the card, the report); today and days without one stay estimates („оценка“). The worker now computes yesterday without a row and gaps after a device's first day within 7 days. Report sums that mix both stay labelled as estimates. History still shows only telemetry (power estimate).
+  - **Not done on the NAS:** migration 032, enabling, the import. Nothing was sent to a relay.
 - **Tests, CI and page restyle (2026-12-19, overnight)** — see [prompt 0092](prompts/0092-overnight-tests-ci-page-restyle.md) and the [progress](../prompt-results/overnight-2026-12-19-progress.md). No migration.
   - **Tests:** every backend test runs, including the opt-in MySQL fixtures prepared by `tests/mysql-fixtures.sh` (throwaway server only, never port 3306). `.github/workflows/ci.yml` runs the backend against `mysql:8.4` and the frontend lint (`scripts/lint.mjs`, no dependency), type-check (`src` and `e2e`), Vitest, build and Playwright. See [testing and CI](development/testing-and-ci.md). CI has not run on GitHub yet (no push).
   - **E2E:** `@playwright/test` and `@axe-core/playwright` (the only new dev dependencies). `e2e/*.e2e.ts` runs against `vite preview` with a mocked API (`e2e/support/mock-api.ts`), Europe/Sofia, bg-BG and a fixed clock. Tests fail on unhandled requests or console errors, and commands are mocked (only the request is checked). axe WCAG 2.1 A/AA on 12 pages: no violations at any level.
@@ -185,7 +193,7 @@ Updated 2026-12-31 (0093). [AGENTS.md](../AGENTS.md) contains the shared develop
 - [Backend boundaries](architecture/02-backend-architecture.md) and the [modular monolith ADR](architecture/adr/0001-modular-monolith.md) describe Domain and Application contracts, Infrastructure adapters and persistence, and API composition in [Program.cs](../src/backend/HomeAutomation.Api/Program.cs). The [capability and binding ADR](architecture/adr/0007-device-capabilities-and-provider-bindings.md) describes device identity and provider boundaries.
 - [Frontend](architecture/03-frontend-architecture.md) uses React, TypeScript, Vite, TanStack Query, and SignalR to invalidate property-scoped reads. Dashboard presentation is in [Dashboard.tsx](../src/frontend/home-automation-web/src/features/Dashboard.tsx) and [DashboardWidgets.tsx](../src/frontend/home-automation-web/src/features/DashboardWidgets.tsx). Layout and source queries are in [MonitoringDashboardStore.cs](../src/backend/HomeAutomation.Infrastructure/MySql/MonitoringDashboardStore.cs).
 - Dapper and MySqlConnector store normalized telemetry in MySQL. Preserve source observation time, receipt time, provenance, unit and device identity. Use SignalR to notify authorized browsers of persisted updates. See the [data model](architecture/04-data-model.md) and [telemetry ADR](architecture/adr/0006-telemetry-storage.md).
-- The [migration runner](../src/backend/HomeAutomation.Infrastructure/MySql/Migrations.cs) applies embedded scripts from [database/migrations](../database/migrations/), serializes execution, and records successful names and SHA-256 checksums in `schema_migrations`. Current version is [031](../database/migrations/031_web_push.sql); base readiness requires 020 but none of the optional 017–019, 021 and 024–031. The energy report requires 017, 021 and 030; Web Push requires 014–016, 021, 030 and 031. Dashboard tile settings require 026. Automations require 021 and 027–029. Alert rules, incidents and notifications require 021. Settings staging requires 014/015. Provider import and vault activation require 014–016. Historical rollups and hourly or daily history require 017. Logical devices, provisioning and logical history require 017, 018 and 019. Readiness and raw history require none of them. Keep the runtime account separate from the migration account.
+- The [migration runner](../src/backend/HomeAutomation.Infrastructure/MySql/Migrations.cs) applies embedded scripts from [database/migrations](../database/migrations/), serializes execution, and records successful names and SHA-256 checksums in `schema_migrations`. Current version is [032](../database/migrations/032_device_energy_measured_days.sql); base readiness requires 020 but none of the optional 017–019, 021 and 024–032. The eWeLink measured-energy archive requires 025 and 032. The energy report requires 017, 021 and 030; Web Push requires 014–016, 021, 030 and 031. Dashboard tile settings require 026. Automations require 021 and 027–029. Alert rules, incidents and notifications require 021. Settings staging requires 014/015. Provider import and vault activation require 014–016. Historical rollups and hourly or daily history require 017. Logical devices, provisioning and logical history require 017, 018 and 019. Readiness and raw history require none of them. Keep the runtime account separate from the migration account.
 
 ## Windows development and deployment
 
@@ -260,6 +268,17 @@ Keep manual commands on provider pages and behind explicit authorization. Record
 - Use the [roadmap](architecture/08-implementation-roadmap.md) for new work when requested. Do not treat its future architecture as deployed.
 
 ## Verification baseline
+
+- **eWeLink measured daily energy archive 0094 (2026-12-31)**:
+  - Release build: 0 warnings. Windows without fixtures: 420 + 107 passed. Linux (`dotnet/sdk:10.0` with a throwaway `mysql:8.4` on port 3307 and every fixture): 493 + 113 passed, none skipped.
+  - New tests cover:
+    - decoding of the live string, `invalidDigits`, dates around midnight and across DST;
+    - the live string against the Inverter In export, day by day, and the other three exports;
+    - the schedule with a fake clock: once a day, 30 s spacing, catch-up, offline, 3 hourly retries, the 23:50–00:30 blackout, a disabled worker;
+    - measured over estimated only for closed days, and the CLI arguments;
+    - MySQL: the probe archiving 99 days, reuse without a second request, UPSERT and export rules, import windows and dry run, and `DeviceEnergyDays` catch-up and measured days.
+  - Frontend: lint, type-check, Vitest 313, build and Playwright 51/51 passed.
+  - No relay, eWeLink account, NAS or push was involved.
 
 - **eWeLink energy-history probe 0093 (2026-12-31)**:
   - Release build: 0 warnings.

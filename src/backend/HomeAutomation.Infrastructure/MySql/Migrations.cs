@@ -113,6 +113,7 @@ public sealed class Migrations(Database database, ILogger<Migrations>? logger = 
     private const string AutomationEffectMigration = ".029_automation_effect_check.sql";
     private const string EnergyReportMigration = ".030_energy_report.sql";
     private const string WebPushMigration = ".031_web_push.sql";
+    private const string MeasuredEnergyMigration = ".032_device_energy_measured_days.sql";
     private volatile bool webPushReady;
 
     /// <summary>
@@ -179,6 +180,18 @@ public sealed class Migrations(Database database, ILogger<Migrations>? logger = 
         if (deviceEnergyReady) return true;
         deviceEnergyReady = await RecordedAsync([DeviceEnergyMigration], ct);
         return deviceEnergyReady;
+    }
+    private volatile bool measuredEnergyReady;
+
+    /// <summary>
+    /// Measured daily device energy (migration 032, with 025): the eWeLink energy-history archive and export import. Optional:
+    /// without it the archive waits and daily energy stays the estimate; other readiness checks ignore it.
+    /// </summary>
+    public async Task<bool> VerifyMeasuredEnergyAsync(CancellationToken ct)
+    {
+        if (measuredEnergyReady) return true;
+        measuredEnergyReady = await RecordedAsync([DeviceEnergyMigration, MeasuredEnergyMigration], ct);
+        return measuredEnergyReady;
     }
     private bool heatPumpEnergyReady;
 
@@ -272,6 +285,7 @@ public sealed class Migrations(Database database, ILogger<Migrations>? logger = 
                 !name.EndsWith(AutomationEffectMigration, StringComparison.Ordinal) &&
                 !name.EndsWith(EnergyReportMigration, StringComparison.Ordinal) &&
                 !name.EndsWith(WebPushMigration, StringComparison.Ordinal) &&
+                !name.EndsWith(MeasuredEnergyMigration, StringComparison.Ordinal) &&
                 !ConfigurationMigrations.Contains(name, StringComparer.Ordinal) &&
                 (includeTuya || !name.EndsWith(".005_tuya_cloud.sql", StringComparison.Ordinal)) &&
                 (includeDashboard || !name.EndsWith(".011_monitoring_dashboard.sql", StringComparison.Ordinal)) &&

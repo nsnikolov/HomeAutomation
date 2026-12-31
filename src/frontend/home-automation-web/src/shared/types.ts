@@ -130,9 +130,11 @@ export type EwelinkEnergyHistoryProbe = {
   providerCode: number | null; raw: string | null; length: number | null
   days: { index: number; date: string; group: string; kwh: number }[]
   last7Kwh: number | null; last30Kwh: number | null; last100Kwh: number | null
-  decodeError: string | null; dateAssumption: string; deviceTimeZone: number | null; requestedAt: string
+  decodeError: string | null; dateRule: string; deviceTimeZone: number | null; requestedAt: string
+  /** Sum of the closed days (index 1 onward); archived: the closed days were stored as measured. */
+  closedKwh?: number | null; archived?: boolean
 }
-/** measured = device energy counter; estimated = active power integrated over covered time (coverage of the elapsed day). */
+/** measured = the relay's own daily history (closed days) or a device energy counter; estimated = active power integrated over covered time (coverage of the elapsed day). */
 export type DeviceEnergyDay = {
   deviceId: number; date: string; source: 'measured' | 'estimated' | 'none'; kwh: number | null
   status: 'measured' | 'estimated' | 'incomplete' | 'noData'; coverage: number; coveredSeconds: number; elapsedSeconds: number

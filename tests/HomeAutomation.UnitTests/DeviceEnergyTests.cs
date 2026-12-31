@@ -113,7 +113,8 @@ public sealed class DeviceEnergyTests
         // The rollup worker materializes hourly rollups every 15 minutes in production; History day buckets read them.
         var rollups = new TelemetryRollups(database, migrations, holds, new TelemetryHistoryOptions(), clock);
         await rollups.RefreshRecentAsync(default);
-        Assert.Equal(4, await store.RefreshPropertyAsync(property, history, default));
+        // Today for each device, and yesterday too although it has no row yet (prompt 0094).
+        Assert.Equal(8, await store.RefreshPropertyAsync(property, history, default));
         var today = await store.TodayAsync(property, default);
         Assert.Equal(("estimated", 3.6m, "estimated", 1.0), (today[uniform.Device].Source, today[uniform.Device].Kwh, today[uniform.Device].Status,
             Math.Round(today[uniform.Device].Coverage, 3)));
@@ -145,6 +146,82 @@ public sealed class DeviceEnergyTests
         Assert.Equal(0, await store.RefreshPropertyAsync(property, history, default));
         Assert.Equal(86400, await db.ExecuteScalarAsync<int>("SELECT elapsed_seconds FROM device_energy_days WHERE device_id=@device AND local_date=@day",
             new { device = uniform.Device, day = date.ToDateTime(TimeOnly.MinValue) }));
+    }
+
+    [DeviceEnergyMySqlFact]
+    public async Task AClosedDayTakesTheMeasuredValueAndMissedDaysAreCaughtUp()
+    {
+        var builder = new MySqlConnectionStringBuilder(Environment.GetEnvironmentVariable(DeviceEnergyMySqlFact.Variable)!);
+        Assert.Equal("homeautomation_device_energy_test", builder.Database);
+        var database = new Database(builder.ConnectionString);
+        var migrations = new Migrations(database);
+        await migrations.ApplyAsync(default);
+        Assert.True(await migrations.VerifyMeasuredEnergyAsync(default));
+        var date = new DateOnly(2026, 12, 20);
+        var midnight = CalendarDays.Day(date, Sofia).Start;
+        var clock = new ManualClock(new DateTimeOffset(midnight.AddHours(12), TimeSpan.Zero));
+        var holds = new TelemetryHoldPolicy(new GrowattOptions(), new DaikinOptions(), new EwelinkOptions(), new TuyaOptions(), new SimulatorOptions());
+        var history = new TelemetryHistoryReader(database, migrations, holds, new TelemetryHistoryOptions(), clock);
+        var rollups = new TelemetryRollups(database, migrations, holds, new TelemetryHistoryOptions(), clock);
+        var store = new DeviceEnergyDays(database, migrations, clock, new DeviceEnergyOptions());
+        var archive = new EwelinkEnergyArchive(database, migrations);
+
+        await using var db = await database.OpenAsync(default);
+        var property = await db.ExecuteScalarAsync<long>("""
+            INSERT INTO properties(site_key,name,time_zone) VALUES(@key,'Measured fixture','Europe/Sofia'); SELECT LAST_INSERT_ID();
+            """, new { key = Guid.NewGuid().ToString("N") });
+        var device = await db.ExecuteScalarAsync<long>("""
+            INSERT INTO devices(property_id,inventory_key,name,kind,manufacturer,model) VALUES(@property,@key,'Inverter In','SmartSwitch','','PSF-X67');
+            SELECT LAST_INSERT_ID();
+            """, new { property, key = "ewelink:" + Guid.NewGuid().ToString("N") });
+        var endpoint = await db.ExecuteScalarAsync<long>("""
+            INSERT INTO device_endpoints(property_id,device_id,endpoint_key,name) VALUES(@property,@device,'main','Main'); SELECT LAST_INSERT_ID();
+            """, new { property, device });
+        var series = await db.ExecuteScalarAsync<long>("""
+            INSERT INTO telemetry_series(property_id,endpoint_id,source_key,metric) VALUES(@property,@endpoint,'ewelink','ActivePower'); SELECT LAST_INSERT_ID();
+            """, new { property, endpoint });
+        // 500 W for the first six hours of each of four days, so every day has an estimate of 3 kWh.
+        for (var day = -3; day <= 0; day++)
+        {
+            var start = CalendarDays.Day(date.AddDays(day), Sofia).Start;
+            await db.ExecuteAsync("INSERT INTO telemetry_samples(series_id,observed_at_utc,received_at_utc,numeric_value) VALUES(@series,@At,@At,500)",
+                Enumerable.Range(0, 360).Select(minute => new { series, At = start.AddMinutes(minute) }));
+        }
+
+        // Day 20 (today) and 19 (yesterday, no row yet) are computed as estimates.
+        await rollups.RefreshRecentAsync(default);
+        Assert.Equal(2, await store.RefreshPropertyAsync(property, history, default));
+        async Task<(string Source, decimal? Kwh, decimal Coverage)?> Day(DateOnly on) =>
+            await db.QuerySingleOrDefaultAsync<(string, decimal?, decimal)?>(
+                "SELECT source, kwh, coverage FROM device_energy_days WHERE device_id=@device AND local_date=@on",
+                new { device, on = on.ToDateTime(TimeOnly.MinValue) });
+        Assert.Equal("estimated", (await Day(date.AddDays(-1)))!.Value.Source);
+        Assert.Null(await Day(date.AddDays(-2)));
+
+        // The worker misses two midnights: at 02:00 on day 23 the gap (21 and 22) is filled, older untracked days are not.
+        clock.Set(new DateTimeOffset(CalendarDays.Day(date.AddDays(3), Sofia).Start.AddHours(2), TimeSpan.Zero));
+        await rollups.RefreshRecentAsync(default);
+        Assert.Equal(4, await store.RefreshPropertyAsync(property, history, default)); // 20 final, 21, 22, 23
+        Assert.NotNull(await Day(date.AddDays(1)));
+        Assert.NotNull(await Day(date.AddDays(2)));
+        Assert.Null(await Day(date.AddDays(-2)));
+        Assert.Equal(0, await store.RefreshPropertyAsync(property, history, default));
+
+        // The relay's own history arrives: closed days become measured with full coverage, an untracked day is added,
+        // and today stays an estimate.
+        await archive.SaveDeviceDaysAsync(device, property,
+            [new(date.AddDays(-2), 7.5m), new(date, 14.66m), new(date.AddDays(2), 0.05m)], 2, clock.GetUtcNow(), default);
+        Assert.Equal(3, await store.RefreshPropertyAsync(property, history, default));
+        Assert.Equal(("measured", 14.66m, 1m), (await Day(date))!.Value);
+        Assert.Equal(("measured", 7.5m, 1m), (await Day(date.AddDays(-2)))!.Value);
+        Assert.Equal(("measured", 0.05m, 1m), (await Day(date.AddDays(2)))!.Value);
+        Assert.Equal("none", (await Day(date.AddDays(1)))!.Value.Source); // no readings that day and no measurement
+        Assert.Equal(0, await store.RefreshPropertyAsync(property, history, default));
+        // A corrected device value is picked up once.
+        await archive.SaveDeviceDaysAsync(device, property, [new(date, 14.7m)], 2, clock.GetUtcNow(), default);
+        Assert.Equal(1, await store.RefreshPropertyAsync(property, history, default));
+        Assert.Equal(14.7m, (await Day(date))!.Value.Kwh);
+        Assert.Equal(0, await store.RefreshPropertyAsync(property, history, default));
     }
 
     private sealed class ManualClock(DateTimeOffset now) : TimeProvider

@@ -4,6 +4,7 @@ using HomeAutomation.Domain;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using HomeAutomation.Infrastructure.Ewelink;
 using MySqlConnector;
 using static HomeAutomation.Infrastructure.MySql.Database;
 
@@ -21,17 +22,24 @@ public sealed class DeviceEnergyOptions
 /// Daily energy per device from stored telemetry (migration 025). It reuses History's day buckets: a device energy counter
 /// gives measured energy; otherwise active power integrated over covered time gives an estimate with its coverage. It reads
 /// only the database, so it never adds provider requests. Today's value is recomputed at most once per refresh interval per
-/// device; yesterday is finalized once after the local midnight.
+/// device. Each past day of the last week is computed once after its local midnight: yesterday also when it has no row yet,
+/// and earlier days when they fall in a gap after the device's first stored day. A closed day
+/// with a measured day in <c>device_energy_measured_days</c> (migration 032, the relay's own daily history) takes that value as
+/// measured with full coverage; estimates remain for today and for days without a measurement.
 /// </summary>
 public sealed class DeviceEnergyDays(Database database, Migrations migrations, TimeProvider clock, DeviceEnergyOptions options)
     : IDeviceEnergyDays
 {
     /// <summary>Devices whose day is kept: eWeLink relays and meters for now.</summary>
     private const string Scope = "d.inventory_key LIKE 'ewelink:%'";
+    /// <summary>How many past days are computed when their row is missing or not final.</summary>
+    internal const int CatchUpDays = 7;
 
-    /// <summary>Measured counter energy wins; otherwise the power estimate; never both.</summary>
+    /// <summary>
+    /// A closed day's measured daily value wins, then measured counter energy, otherwise the power estimate; never a mix.
+    /// </summary>
     internal static DeviceEnergyDay Summarize(long device, DateOnly date, TimeWindow day, HistoryBucket? counter, HistoryBucket? power,
-        DateTimeOffset now)
+        DateTimeOffset now, decimal? measuredKwh = null)
     {
         var start = new DateTimeOffset(day.Start, TimeSpan.Zero);
         var end = new DateTimeOffset(day.End, TimeSpan.Zero);
@@ -39,6 +47,8 @@ public sealed class DeviceEnergyDays(Database database, Migrations migrations, T
         DeviceEnergyDay Day(string source, double? wh, string status, HistoryBucket? bucket) => new(device, date, source,
             wh is { } value ? Math.Round((decimal)value / 1000m, 4) : null, status, Math.Round(bucket?.Coverage ?? 0, 5),
             (int)Math.Round(bucket?.CoveredSeconds ?? 0), elapsed, start, end, now);
+        if (measuredKwh is { } daily && now >= end)
+            return new(device, date, "measured", Math.Round(daily, 4), "measured", 1, elapsed, elapsed, start, end, now);
         if (counter?.Energy is { Basis: "counter", Wh: { } measured } energy && energy.Status is "measured" or "incomplete")
             return Day("measured", measured, energy.Status, counter);
         if (power?.Energy is { Basis: "powerIntegration", PositiveWh: { } estimated } estimate && estimate.Status is "estimated" or "incomplete")
@@ -75,30 +85,42 @@ public sealed class DeviceEnergyDays(Database database, Migrations migrations, T
         var devices = (await db.QueryAsync<long>(Query($"""
             SELECT d.id FROM devices d WHERE d.property_id=@propertyId AND d.retired_at_utc IS NULL AND {Scope}
             """, ct, new { propertyId }))).ToArray();
-        var stored = (await db.QueryAsync<(long DeviceId, DateTime LocalDate, DateTime ComputedAt, DateTime DayEnd)>(Query("""
-            SELECT device_id, local_date, computed_at_utc, day_end_utc FROM device_energy_days
-            WHERE property_id=@propertyId AND local_date>=@yesterday
-            """, ct, new { propertyId, yesterday = today.AddDays(-1).ToDateTime(TimeOnly.MinValue) })))
-            .ToDictionary(row => (row.DeviceId, DateOnly.FromDateTime(row.LocalDate)), row => (row.ComputedAt, row.DayEnd));
+        var first = today.AddDays(-CatchUpDays);
+        var stored = (await db.QueryAsync<(long DeviceId, DateTime LocalDate, DateTime ComputedAt, DateTime DayEnd, string Source, decimal? Kwh)>(Query("""
+            SELECT device_id, local_date, computed_at_utc, day_end_utc, source, kwh FROM device_energy_days
+            WHERE property_id=@propertyId AND local_date>=@first
+            """, ct, new { propertyId, first = first.ToDateTime(TimeOnly.MinValue) })))
+            .ToDictionary(row => (row.DeviceId, DateOnly.FromDateTime(row.LocalDate)), row => row);
+        var tracked = (await db.QueryAsync<(long DeviceId, DateTime First)>(Query("""
+            SELECT device_id, MIN(local_date) FROM device_energy_days WHERE property_id=@propertyId GROUP BY device_id
+            """, ct, new { propertyId }))).ToDictionary(row => row.DeviceId, row => DateOnly.FromDateTime(row.First));
+        var measured = await migrations.VerifyMeasuredEnergyAsync(ct)
+            ? await EwelinkEnergyArchive.MeasuredAsync(db, devices, first, today.AddDays(-1), ct)
+            : new Dictionary<(long, DateOnly), decimal>();
 
         var written = 0;
         foreach (var device in devices)
-            foreach (var date in new[] { today.AddDays(-1), today })
+            for (var date = first; date <= today; date = date.AddDays(1))
             {
                 var known = stored.TryGetValue((device, date), out var row);
-                // Today: at most once per interval. Yesterday: once more after its end, so its final value is kept.
+                var daily = measured.TryGetValue((device, date), out var value) ? value : (decimal?)null;
+                // Today: at most once per interval. A past day: once after its end, and again when a measured day arrives or
+                // changes. A missing row is computed for yesterday, for a gap after the device's first stored day (a missed
+                // midnight), and for any day with a measured value; older days of a device never tracked are left alone.
+                var missing = !known && (date == today.AddDays(-1) || daily is not null ||
+                    tracked.TryGetValue(device, out var firstStored) && date > firstStored);
                 var due = date == today
                     ? !known || now.UtcDateTime - row.ComputedAt >= options.Interval
-                    : known && row.ComputedAt < row.DayEnd;
+                    : missing || known && (row.ComputedAt < row.DayEnd || daily is { } kwh && (row.Source != "measured" || row.Kwh != kwh));
                 if (!due) continue;
-                await WriteAsync(db, propertyId, await ComputeAsync(propertyId, device, date, zone, history, now, ct), ct);
+                await WriteAsync(db, propertyId, await ComputeAsync(propertyId, device, date, zone, history, now, ct, daily), ct);
                 written++;
             }
         return written;
     }
 
     internal static async Task<DeviceEnergyDay> ComputeAsync(long propertyId, long device, DateOnly date, TimeZoneInfo zone,
-        ITelemetryHistory history, DateTimeOffset now, CancellationToken ct)
+        ITelemetryHistory history, DateTimeOffset now, CancellationToken ct, decimal? measuredKwh = null)
     {
         var day = CalendarDays.Day(date, zone);
         async Task<HistoryBucket?> Bucket(Metric metric)
@@ -107,6 +129,8 @@ public sealed class DeviceEnergyDays(Database database, Migrations migrations, T
                 new DateTimeOffset(day.Start, TimeSpan.Zero), new DateTimeOffset(day.End, TimeSpan.Zero), date, date), ct);
             return read is { Status: HistoryReadStatus.Found, Result.Buckets: [var bucket, ..] } ? bucket : null;
         }
+        if (measuredKwh is not null && now >= new DateTimeOffset(day.End, TimeSpan.Zero))
+            return Summarize(device, date, day, null, null, now, measuredKwh);
         return Summarize(device, date, day, await Bucket(Metric.Energy), await Bucket(Metric.ActivePower), now);
     }
 

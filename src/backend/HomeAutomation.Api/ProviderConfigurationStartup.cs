@@ -111,7 +111,7 @@ internal sealed class ProviderConfigurationStartup
         var arguments = args.Where(IsImportArgument).ToArray();
         if (arguments.Length == 0) return null;
         // --dry-run alone belongs to the grant re-encryption command when that command is given.
-        if (arguments.All(arg => arg == "--dry-run") && args.Any(IsGrantArgument)) return null;
+        if (arguments.All(arg => arg == "--dry-run") && (args.Any(IsGrantArgument) || args.Any(EwelinkExportImportCommand.IsCommand))) return null;
         var provider = SingleValue("--import-provider");
         if (provider is null || !Providers.Contains(provider, StringComparer.Ordinal) && provider != DaikinLocalProfiles.Provider)
             throw new ProviderConfigurationException("use --import-provider= with growatt, daikin, ewelink, tuya or daikin-local");

@@ -151,9 +151,9 @@ The environment variable `Ewelink__PollMinutes` takes precedence over User Secre
 
 ## Manual energy-history probe (hundredDaysKwh)
 
-A one-off check, added in [prompt 0093](../prompts/0093-ewelink-hundred-days-kwh-probe.md), of whether a PSF-X67 meter answers the UIID 5/32 statistics request correctly. It is manual only. Nothing collects it on a schedule, and **nothing is written to the database**: no telemetry, no `device_energy_days`, no snapshot change.
+A manual check, added in [prompt 0093](../prompts/0093-ewelink-hundred-days-kwh-probe.md), of a UIID 5/32 meter's statistics request. It writes no telemetry, no `device_energy_days` and no snapshot change. With the [daily archive](#daily-energy-history-archive) on, it also stores the closed days in `device_energy_measured_days`; otherwise it only displays them.
 
-- **Where:** eWeLink page → an assigned meter's ⋯ menu → **Провери историята (100 дни)…**, then a confirmation („Ще бъде изпратена една заявка за статистика към това реле. Нищо не се записва.“).
+- **Where:** eWeLink page → an assigned meter's ⋯ menu → **Провери историята (100 дни)…**, then a confirmation („Ще бъде изпратена една заявка за статистика към това реле. Затворените дни се записват само ако архивът на дневната енергия е включен.“).
 - **Who and which devices:** only the eWeLink account operator. The device must be owned (not shared), use UIID 5 or 32, be online with a fresh inventory, and be assigned to a property the operator can read. Anything else is refused before sending: `probeUnsupported`, `deviceOffline`, `notFound`, `forbidden`.
 - **What is sent:** one WebSocket `update` with `params: {"hundredDaysKwh":"get"}` over the existing authenticated account socket (`Ewelink:EnableWebSocket`). The probe never uses HTTP or a second connection, and sends no other parameter, relay command or `oneKwh`. Without an open socket the answer is `socketUnavailable`.
 - **Serialization:** the probe and `uiActive` share one command channel, which carries one request waiting for a reply at a time. A probe waits up to 6 s for an activation's acknowledgement (at most 4 s); an activation skips its turn while a probe waits.
@@ -164,15 +164,45 @@ A one-off check, added in [prompt 0093](../prompts/0093-ewelink-hundred-days-kwh
 - **Waits:** an acknowledgement within 4 s, the data within 10 s in all. There is no retry.
 - **Where the data can arrive:** in the acknowledgement's `config.hundredDaysKwhData`, or in a later message for the same device (`params` or `config`). A later device update still goes on to normal ingestion, which ignores the field. Replies with another sequence, device or account key are ignored.
 - **Outcomes:** `ok`, `deviceUnavailable` (CoolKit 504), `rejected` (another code, shown), `timeout` (no acknowledgement), `noData`, `busy`, `invalidData`.
-- **Decoding (SonoffLAN, unconfirmed for PSF-X67):** six hexadecimal characters per day, so 100 days are 600 characters. A group `g` gives `int(g[0..1], 16) + int(g[3] + g[5], 16) / 100` kWh. An empty or incomplete string, more than 100 days, or non-hexadecimal characters is `invalidData` with the reason; the raw string is still shown.
-- **Dates:** they assume that index 0 is today in Europe/Sofia (the SonoffLAN order). This is an assumption for display only. The device's `timeZone` parameter is shown when the last inventory had it.
+- **Format (confirmed on 2026-12-31, [prompt 0094](../prompts/0094-ewelink-measured-daily-energy-archive.md)):** 100 groups of three bytes `b0 b1 b2`, six hexadecimal characters each, newest first, so 100 days are 600 characters. kWh = `b0 + b1 / 10 + b2 / 100`: `b0` is the whole kilowatt-hours, `b1` and `b2` are one decimal digit each (0–9). For example, `0e0606` = 14 + 0.6 + 0.06 = 14.66. The live answer of Inverter In matched the app export for all 99 closed days (23.09–30.12.2026, 1079.74 kWh). An empty or incomplete string, more than 100 days, non-hexadecimal characters, or `b1`/`b2` above 9 (`invalidDigits`) is `invalidData` with the reason; the raw string is still shown. (The earlier SonoffLAN reading `b0 + 0xb1b2 / 100` was wrong.)
+- **Dates:** index 0 is today, still open, in the property's time zone; index *i* is today − *i* calendar days. The device's `timeZone` parameter is shown when the last inventory had it.
 - **Result:**
   - the raw string with a copy button;
-  - totals for 7, 30 and 100 days;
+  - totals for 7, 30 and 100 days and for the closed days (index 1 onward);
+  - whether the closed days were archived;
   - a table of index, date, kWh and raw group.
 - **Log:** one Information entry with the internal device id and name, length, number of days, 7- and 30-day totals and the raw string. It contains no tokens or account key.
 
 `POST /api/v1/ewelink/{property}/devices/{device}/energy-history-probe` with `{"confirm": true}` (antiforgery required). The route lives under the existing eWeLink group, which enforces membership, the operator and antiforgery. Without `confirm: true` it answers 400.
+
+## Daily energy-history archive
+
+Added in [prompt 0094](../prompts/0094-ewelink-measured-daily-energy-archive.md). A relay keeps only its last 100 days and drops the oldest every day, so the archive copies the closed days into the database once a day. Each answer covers 99 closed days, so one successful fetch also fills any gap.
+
+- **Switch:** `EwelinkEnergyHistory:Enabled`, default `false`. It also needs `Ewelink:EnableWebSocket`. On the NAS: `HA_EWELINK_ENERGY_HISTORY=true` in `.env`, passed as `EwelinkEnergyHistory__Enabled` by the compose file. `deploy.ps1` does not copy `compose.yaml`, so copy the updated file once first (`scp -O deploy/synology/compose.synology.yaml "${nas}:$base/compose.yaml"`, as in the [first transfer](../deployment/synology.md)). The Configuration Vault is not involved.
+- **Table:** `device_energy_measured_days` (migration 032, optional for readiness): device, property, local date (key: device + date), kWh `DECIMAL(8,2)`, source `device` (`hundredDaysKwh`) or `export` (app export), `fetched_at_utc` or `imported_at_utc`, `updated_at_utc`, and the relay's `timeZone`. Index 0, today's open day, is never stored.
+- **Schedule:**
+  - a pass about a minute after start, then hourly and just after 00:30 local time; never between 23:50 and 00:30 (property time zone);
+  - a meter is due when it has no successful fetch on the current local day;
+  - eligibility is the probe's: owned, UIID 5/32, online with fresh inventory, assigned, not retired. Offline meters (the dismantled Heatpump) are skipped with one Information line per day;
+  - one meter at a time, 30 s between requests, charged to the regional budget like the probe;
+  - after `deviceUnavailable` (504), `timeout`, `noData` or `invalidData`, another try one hour later, at most three per meter per local day. A refusal before sending (socket down, budget, the 10-minute probe limit) is not a try;
+  - when the manual probe already returned data for that meter on the same local day, the archive stores it without a new request. With the archive on, the probe stores its closed days too.
+- **Writes:** a new day is inserted. A device value replaces an `export` value. A device value that differs from an earlier device value by more than 0.005 kWh updates it and logs a Warning with both values. Each fetch logs the new, updated, replaced-export and unchanged counts and the oldest and newest day.
+- **Use:** daily device energy (`device_energy_days`, the eWeLink card, the energy report) takes a closed day's measured value as `measured` with coverage 1. Today and days without a measurement keep the power estimate, labelled „оценка“. The daily worker also computes yesterday when it has no row and fills gaps within the last 7 days.
+
+### Importing the app exports
+
+The eWeLink app (Statistics → Export) exports the same 100 days as an .xlsx: month headings, a header row `date | consumption（kWh） | cost`, rows `yyyy.MM.dd | kWh | cost` and a `total` row; cost is ignored.
+
+```powershell
+dotnet run --project src/backend/HomeAutomation.Api -- --import-ewelink-export=<file.xlsx> --device=<devices.id> --exported-on=2026-12-31 --dry-run
+```
+
+- Only days from exported-on − 99 to exported-on − 1 are imported: older days are zeros outside the relay's buffer, and the export day is still open.
+- Only missing days are inserted, with source `export`; a stored day (device or export) is never replaced.
+- `--dry-run` reports the days that would be inserted and their sum, and writes nothing. Rerunning is safe.
+- It needs migration 032. The commands for the four exports of 2026-12-31 are in [data/ewelink-exports/README.md](../../data/ewelink-exports/README.md).
 
 ## Manual relay control
 

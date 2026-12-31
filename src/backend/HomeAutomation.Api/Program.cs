@@ -128,6 +128,22 @@ if (automationExamples is not null && (clearRooms is not null || cleanupSimulato
     Environment.ExitCode = 1;
     return;
 }
+EwelinkExportImportCommand.Options? importEwelinkExport;
+try { importEwelinkExport = EwelinkExportImportCommand.Parse(args); }
+catch (EwelinkExportImportArgumentException error)
+{
+    Console.Error.WriteLine(error.Message);
+    Environment.ExitCode = 1;
+    return;
+}
+if (importEwelinkExport is not null && (automationExamples is not null || clearRooms is not null || cleanupSimulator is not null ||
+    initializeLogical is not null || backfillTelemetry is not null || importProvider is not null || reencryptGrants is not null || migrate ||
+    bootstrap || discoverGrowatt || createProperty || promoteInitialOwner || rotateConfigurationKeys || convertConfigurationIdentifiers))
+{
+    Console.Error.WriteLine("Run the eWeLink export import command by itself.");
+    Environment.ExitCode = 1;
+    return;
+}
 if (importProvider is not null && (migrate || bootstrap || discoverGrowatt || createProperty || promoteInitialOwner ||
     rotateConfigurationKeys || convertConfigurationIdentifiers))
 {
@@ -153,7 +169,7 @@ var builder = WebApplication.CreateBuilder(args.Where(arg => !ProviderConfigurat
     !ProviderConfigurationStartup.IsGrantArgument(arg) &&
     !TelemetryBackfillCommand.IsArgument(arg) && !LogicalDeviceInitializationCommand.IsArgument(arg) &&
     !SimulatorCleanupCommand.IsArgument(arg) && !RoomAssignmentClearingCommand.IsArgument(arg) &&
-    !AutomationExamplesCommand.IsArgument(arg) && arg is not
+    !AutomationExamplesCommand.IsArgument(arg) && !EwelinkExportImportCommand.IsArgument(arg) && arg is not
     ("--migrate" or "--bootstrap-user" or "--discover-growatt" or "--create-property" or "--promote-initial-owner" or
         "--rotate-configuration-keys" or "--convert-configuration-identifiers")).ToArray());
 builder.Logging.ClearProviders();
@@ -443,6 +459,11 @@ if (cleanupSimulator is not null)
 if (clearRooms is not null)
 {
     Environment.ExitCode = await RoomAssignmentClearingCommand.RunAsync(app, clearRooms);
+    return;
+}
+if (importEwelinkExport is not null)
+{
+    Environment.ExitCode = await EwelinkExportImportCommand.RunAsync(app, importEwelinkExport);
     return;
 }
 if (automationExamples is not null)
