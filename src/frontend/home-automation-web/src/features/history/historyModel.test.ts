@@ -107,6 +107,34 @@ describe('combination', () => {
   })
 })
 
+describe('measured daily totals', () => {
+  const now = Date.parse('2026-12-31T12:00:00Z')
+  const daily = (status: 'measured' | 'noData', wh: number | null) => ({ status, basis: 'providerDaily' as const, wh, positiveWh: null, negativeWh: null })
+  const day = (date: string, start: string, extra: Parameters<typeof bucket>[1]) =>
+    bucket(start, { date, durationSeconds: 24 * 3600, average: null, minimum: null, maximum: null, sampleCount: 0, ...extra })
+
+  it('counts measured days, sums only them, and builds partial months', () => {
+    const days = [
+      day('2026-12-01', '2026-11-30T22:00:00Z', { energy: daily('measured', 20000) }),
+      day('2026-12-02', '2026-12-01T22:00:00Z', { energy: daily('noData', null), quality: 'noData', coverage: 0, coveredSeconds: 0 }),
+      day('2026-12-03', '2026-12-02T22:00:00Z', { energy: daily('measured', 5500) }),
+    ]
+    expect(summarize(days, now)).toMatchObject({ dailyWh: 25500, dailyDays: 2, dailyMissingDays: 1, estimatedWh: null })
+    const [december] = monthly(days, Date.parse('2026-12-31T00:00:00Z'))
+    expect(december.energy).toMatchObject({ basis: 'providerDaily', wh: 25500, status: 'incomplete' })
+    const [row] = bucketRows([december], 'month', sofia, now)
+    expect([row.measuredKwh, row.measuredPartial, row.estimatedKwh]).toEqual([25.5, true, null])
+  })
+
+  it('carries the measured total beside a power estimate without adding them', () => {
+    const power = day('2026-12-01', '2026-11-30T22:00:00Z', { average: 30, coverage: 0.01, coveredSeconds: 864, quality: 'incomplete',
+      energy: { status: 'incomplete', basis: 'powerIntegration', wh: null, positiveWh: 260, negativeWh: 0 }, dailyMeasured: daily('measured', 23170) })
+    const [row] = bucketRows([power], 'day', sofia, now)
+    expect([row.measuredKwh, row.measuredPartial, row.estimatedKwh, row.estimatedPartial]).toEqual([23.17, false, 0.26, true])
+    expect(summarize([power], now)).toMatchObject({ dailyWh: 23170, dailyDays: 1, estimatedWh: 260 })
+  })
+})
+
 describe('chart rows', () => {
   const now = Date.parse('2026-11-26T12:00:00Z')
 

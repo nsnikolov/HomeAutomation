@@ -1,6 +1,7 @@
 using Dapper;
 using HomeAutomation.Application;
 using HomeAutomation.Domain;
+using HomeAutomation.Infrastructure.Ewelink;
 using HomeAutomation.Infrastructure.Tuya;
 using MySqlConnector;
 using static HomeAutomation.Infrastructure.MySql.Database;
@@ -25,9 +26,21 @@ public sealed class TelemetryHistoryReader(Database database, Migrations migrati
     {
         await using var db = await database.OpenAsync(ct);
         var ready = await migrations.VerifyTelemetryHistoryAsync(ct);
-        return Describe(await LoadAsync(db, ready, propertyId, ct))
+        return (await AllAsync(db, ready, propertyId, ct))
             .Where(item => (deviceId is null || item.DeviceId == deviceId) && (metric is null || item.Metric == metric))
             .ToList();
+    }
+
+    /// <summary>Telemetry series plus one Energy entry per device with measured daily totals and no Energy series of its own.</summary>
+    private async Task<List<HistorySeriesInfo>> AllAsync(MySqlConnection db, bool ready, long propertyId, CancellationToken ct)
+    {
+        var all = Describe(await LoadAsync(db, ready, propertyId, ct)).ToList();
+        if (!await migrations.VerifyMeasuredEnergyAsync(ct)) return all;
+        foreach (var (device, name) in await MeasuredDailyHistory.PropertyDevicesAsync(db, propertyId, ct))
+            if (!all.Any(item => item.DeviceId == device && item.Metric == Metric.Energy))
+                all.Add(new(-device, Metric.Energy, Telemetry.Unit(Metric.Energy), MeasuredDailyHistory.Source, device, name, null, null, null, null,
+                    TelemetryAggregation.Kind(Metric.Energy), null, MeasuredDailyHistory.Basis, true, TimeSpan.FromDays(1).TotalSeconds, null, null));
+        return all;
     }
 
     public async Task<HistoryRead> ReadAsync(long propertyId, HistoryQuery query, CancellationToken ct)
@@ -35,7 +48,7 @@ public sealed class TelemetryHistoryReader(Database database, Migrations migrati
         await using var db = await database.OpenAsync(ct);
         var ready = await migrations.VerifyTelemetryHistoryAsync(ct);
         if (query.Resolution != HistoryResolution.Raw && !ready) return HistoryRead.Of(HistoryReadStatus.SchemaPending);
-        var all = Describe(await LoadAsync(db, ready, propertyId, ct)).ToList();
+        var all = await AllAsync(db, ready, propertyId, ct);
         var selector = query.Selector;
         List<HistorySeriesInfo> candidates;
         if (selector.SeriesId is { } id) candidates = all.Where(item => item.SeriesId == id).ToList();
@@ -54,6 +67,21 @@ public sealed class TelemetryHistoryReader(Database database, Migrations migrati
         var timeZone = await TimeZoneAsync(db, propertyId, ct);
         var zone = TelemetryHoldPolicy.Zone(timeZone);
         var now = clock.GetUtcNow().UtcDateTime;
+        if (series.EnergyBasis == MeasuredDailyHistory.Basis)
+        {
+            // Daily totals only: no readings and no hours to show.
+            if (query.Resolution != HistoryResolution.Day)
+                return new(HistoryReadStatus.Found, new HistoryResult(series, alternatives, query.Resolution, query.From, query.To, timeZone,
+                    IncompleteBelowCoverage, query.Resolution == HistoryResolution.Raw ? [] : null,
+                    query.Resolution == HistoryResolution.Raw ? null : [], null, DailyOnly: true));
+            if (zone is null) return HistoryRead.Of(HistoryReadStatus.InvalidTimeZone);
+            var dayWindows = Windows(query, zone, now);
+            var days = await DailyAsync(db, [new(series.DeviceId!.Value, WholeHistory)], dayWindows, now, ct);
+            var (dayFrom, dayTo) = Range(dayWindows, query);
+            return new(HistoryReadStatus.Found, new HistoryResult(series, alternatives, query.Resolution, dayFrom, dayTo, timeZone,
+                IncompleteBelowCoverage, null, days.Select(day => MeasuredDailyHistory.Bucket(day, now, options.RecomputeHours)).ToList(), null,
+                Daily: MeasuredDailyHistory.Summary(days)));
+        }
         if (query.Resolution == HistoryResolution.Raw)
             return new(HistoryReadStatus.Found, await RawAsync(db, series, alternatives, timeZone, query, ct));
 
@@ -69,8 +97,10 @@ public sealed class TelemetryHistoryReader(Database database, Migrations migrati
         {
             var buckets = await BucketsAsync(db, metric, [new(series, policy, WholeHistory, null)], windows, now, ct);
             var (from, to) = Range(windows, query);
+            var (withDaily, daily) = await AttachDailyAsync(db, metric, query, series.DeviceId is { } device ? [new(device, WholeHistory)] : [],
+                windows, buckets, now, ct);
             return new(HistoryReadStatus.Found, new HistoryResult(series, alternatives, query.Resolution, from, to, timeZone,
-                IncompleteBelowCoverage, null, buckets, null));
+                IncompleteBelowCoverage, null, withDaily, null, Daily: daily));
         }
         catch (HistoryRangeTooLargeException)
         {
@@ -105,6 +135,29 @@ public sealed class TelemetryHistoryReader(Database database, Migrations migrati
         var now = clock.GetUtcNow().UtcDateTime;
         var resolved = assignments.Select(assignment => Resolve(all, assignment, metric, source)).ToList();
         var segments = resolved.Select(item => item.Segment).ToList();
+        var owners = resolved.Select(item => new MeasuredDailyHistory.Owner(item.Assignment.DeviceId, item.Interval)).ToList();
+
+        // Energy of devices without an energy series but with measured daily totals (the eWeLink relays): daily buckets only.
+        if (metric == Metric.Energy && resolved.All(item => item.Series is null) && await migrations.VerifyMeasuredEnergyAsync(ct) &&
+            await MeasuredDailyHistory.DevicesAsync(db, owners.Select(owner => owner.DeviceId).Distinct().ToArray(), ct) is { Count: > 0 } measuredDevices)
+        {
+            var dailySegments = resolved.Select(item => measuredDevices.Contains(item.Assignment.DeviceId)
+                ? item.Segment with { Status = "available", Source = MeasuredDailyHistory.Source, Sources = [MeasuredDailyHistory.Source], MaximumHoldSeconds = 86_400 }
+                : item.Segment).ToList();
+            LogicalHistoryResult Result(DateTimeOffset from, DateTimeOffset to, IReadOnlyList<LogicalRawPoint>? points,
+                IReadOnlyList<HistoryBucket>? buckets, bool dailyOnly, HistoryDailySummary? summary) =>
+                new(logicalId, name, channel, metric, Telemetry.Unit(metric), TelemetryAggregation.Kind(metric), query.Resolution, from, to, timeZone,
+                    IncompleteBelowCoverage, dailySegments, points, buckets, null, dailyOnly, summary);
+            if (query.Resolution != HistoryResolution.Day)
+                return new(HistoryReadStatus.Found, Result(query.From, query.To, query.Resolution == HistoryResolution.Raw ? [] : null,
+                    query.Resolution == HistoryResolution.Raw ? null : [], true, null));
+            if (zone is null) return new(HistoryReadStatus.InvalidTimeZone);
+            var dayWindows = Windows(query, zone, now);
+            var days = await DailyAsync(db, owners, dayWindows, now, ct);
+            var (dayFrom, dayTo) = Range(dayWindows, query);
+            return new(HistoryReadStatus.Found, Result(dayFrom, dayTo, null,
+                days.Select(day => MeasuredDailyHistory.Bucket(day, now, options.RecomputeHours)).ToList(), false, MeasuredDailyHistory.Summary(days)));
+        }
 
         if (query.Resolution == HistoryResolution.Raw)
         {
@@ -129,13 +182,41 @@ public sealed class TelemetryHistoryReader(Database database, Migrations migrati
             var unavailable = resolved.Where(item => item.Series is null).Select(item => item.Interval).ToList();
             var buckets = await BucketsAsync(db, metric, specs, windows, now, ct, assigned, unavailable);
             var (from, to) = Range(windows, query);
+            var (withDaily, daily) = await AttachDailyAsync(db, metric, query, owners, windows, buckets, now, ct);
             return new(HistoryReadStatus.Found, new(logicalId, name, channel, metric, Telemetry.Unit(metric), TelemetryAggregation.Kind(metric),
-                query.Resolution, from, to, timeZone, IncompleteBelowCoverage, segments, null, buckets, null));
+                query.Resolution, from, to, timeZone, IncompleteBelowCoverage, segments, null, withDaily, null, false, daily));
         }
         catch (HistoryRangeTooLargeException)
         {
             return new(HistoryReadStatus.TooLarge);
         }
+    }
+
+    /// <summary>Measured daily totals of the owners' devices for the daily windows (migration 032).</summary>
+    private static async Task<IReadOnlyList<MeasuredDailyHistory.Day>> DailyAsync(MySqlConnection db, IReadOnlyList<MeasuredDailyHistory.Owner> owners,
+        IReadOnlyList<(TimeWindow Window, DateOnly? Date)> windows, DateTime now, CancellationToken ct)
+    {
+        if (windows.Count == 0) return [];
+        var measured = await EwelinkEnergyArchive.MeasuredAsync(db, owners.Select(owner => owner.DeviceId).Distinct().ToArray(),
+            windows[0].Date!.Value, windows[^1].Date!.Value, ct);
+        return MeasuredDailyHistory.Days(windows, owners, measured, now);
+    }
+
+    /// <summary>
+    /// Power at daily resolution: each day also carries the device's measured daily total, beside (never added to) the estimate
+    /// integrated from power. Nothing changes for other metrics, resolutions or devices without measured days.
+    /// </summary>
+    private async Task<(IReadOnlyList<HistoryBucket> Buckets, HistoryDailySummary? Daily)> AttachDailyAsync(MySqlConnection db, Metric metric,
+        HistoryQuery query, IReadOnlyList<MeasuredDailyHistory.Owner> owners, IReadOnlyList<(TimeWindow Window, DateOnly? Date)> windows,
+        IReadOnlyList<HistoryBucket> buckets, DateTime now, CancellationToken ct)
+    {
+        if (!TelemetryAggregation.IsPower(metric) || query.Resolution != HistoryResolution.Day || owners.Count == 0 || windows.Count == 0 ||
+            !await migrations.VerifyMeasuredEnergyAsync(ct) ||
+            (await MeasuredDailyHistory.DevicesAsync(db, owners.Select(owner => owner.DeviceId).Distinct().ToArray(), ct)).Count == 0)
+            return (buckets, null);
+        var days = (await DailyAsync(db, owners, windows, now, ct)).ToDictionary(day => day.Date);
+        return (buckets.Select(bucket => bucket.Date is { } date && days.TryGetValue(date, out var day) ? bucket with { DailyMeasured = day.Energy } : bucket)
+            .ToList(), MeasuredDailyHistory.Summary(days.Values));
     }
 
     private static (LogicalHistorySegment Segment, HistorySeriesInfo? Series, TimeWindow Interval, AssignmentRow Assignment) Resolve(

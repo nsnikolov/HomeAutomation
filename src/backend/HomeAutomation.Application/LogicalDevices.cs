@@ -100,7 +100,7 @@ public sealed record LogicalHistoryResult(
     long LogicalDeviceId, string Name, string ChannelKey, Metric Metric, string? Unit, MetricAggregation Aggregation,
     HistoryResolution Resolution, DateTimeOffset From, DateTimeOffset To, string TimeZone, double IncompleteBelowCoverage,
     IReadOnlyList<LogicalHistorySegment> Segments, IReadOnlyList<LogicalRawPoint>? Points, IReadOnlyList<HistoryBucket>? Buckets,
-    DateTimeOffset? NextAfter);
+    DateTimeOffset? NextAfter, bool DailyOnly = false, HistoryDailySummary? Daily = null);
 
 public sealed record LogicalHistoryRead(HistoryReadStatus Status, LogicalHistoryResult? Result = null);
 

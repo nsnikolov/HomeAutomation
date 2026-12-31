@@ -21,6 +21,7 @@ const devices = [
   device(5, 'Outdoor', [metric('temperature', '°C', 'gauge')]),
   device(6, 'Heat pump meter', [metric('activePower', 'W', 'gauge'), metric('energy', 'kWh', 'cumulativeCounter')]),
   device(7, 'Boiler relay', [metric('switchOn', null, 'boolean')]),
+  device(8, 'Inverter In', [metric('activePower', 'W', 'gauge'), metric('energy', 'kWh', 'cumulativeCounter')]),
 ]
 const replacements: LogicalHistorySegment[] = [segment(1, 'Tuya A', '1970-01-01T00:00:00Z', '2026-11-26T14:37:00Z'),
   segment(2, 'eWeLink B', '2026-11-26T14:37:00Z', '2026-11-26T16:20:00Z'), segment(3, 'Sonoff C', '2026-11-26T16:20:00Z', null)]
@@ -242,6 +243,67 @@ describe('history page', () => {
     expect(await screen.findByRole('note')).toHaveTextContent(/eWeLink B does not report this measurement from .*Earlier readings stay available/)
     expect(within(periodTable()).getAllByRole('cell')[1]).toHaveTextContent('Not reported by the assigned device')
     expect(screen.getByRole('option', { name: /Relative humidity.*not reported by the current device/ })).toBeInTheDocument()
+  })
+})
+
+describe('measured daily energy from the relay', () => {
+  const day = (date: string, start: string, overrides: Partial<HistoryBucket> = {}) =>
+    bucket(start, { date, durationSeconds: 86_400, sampleCount: 0, average: null, minimum: null, maximum: null, seriesIds: [], ...overrides })
+  const measured = (wh: number) => ({ status: 'measured' as const, basis: 'providerDaily' as const, wh, positiveWh: null, negativeWh: null })
+  const none = { status: 'noData' as const, basis: 'providerDaily' as const, wh: null, positiveWh: null, negativeWh: null }
+  const relaySegment = { ...segment(80, 'Inverter In', '1970-01-01T00:00:00Z', null, 86_400), source: 'ewelink-daily', seriesId: null }
+
+  it('draws solid daily bars and a measured sum without adding missing days or today', async () => {
+    const read = vi.spyOn(api, 'logicalHistory').mockImplementation(async (_, id, request) => history(id, request, [
+      day('2026-11-24', '2026-11-23T22:00:00Z', { energy: measured(21370) }),
+      day('2026-11-25', '2026-11-24T22:00:00Z', { quality: 'noData', coverage: 0, coveredSeconds: 0, energy: none }),
+      day('2026-11-26', '2026-11-25T22:00:00Z', { quality: 'noData', coverage: 0, coveredSeconds: 0, energy: none, flags: ['partialPeriod'] }),
+    ], { segments: [relaySegment], daily: { wh: 21370, measuredDays: 1, missingDays: 2 } }))
+    view('?device=8&metric=energy&channel=main&range=7d&res=day')
+
+    expect(await screen.findByRole('img', { name: /interval energy/ })).toBeInTheDocument()
+    expect(read).toHaveBeenCalledWith(3, 8, expect.objectContaining({ metric: 'energy', resolution: 'day' }), expect.anything())
+    expect(within(periodTable()).getAllByRole('cell').map(cell => cell.textContent)).toEqual(['Measured 21.37 kWh',
+      'No energy value · No reading reported', 'No energy value · No reading reported'])
+    const summary = screen.getByText('Measured energy').closest('div')!
+    expect(summary).toHaveTextContent('21.37 kWh')
+    expect(summary).toHaveTextContent('daily totals from the relay · 1 day measured, 2 days without')
+    expect(summary).not.toHaveTextContent('device counter')
+    expect(screen.getByText(/daily total measured by the relay/)).toBeInTheDocument()
+    expect(screen.getByText(/Today is still open/)).toBeInTheDocument()
+    expect(screen.queryByText('Estimated energy')).not.toBeInTheDocument()
+  })
+
+  it('asks for the daily resolution when the relay energy is read by the hour', async () => {
+    vi.spyOn(api, 'logicalHistory').mockImplementation(async (_, id, request) => history(id, request, [], { segments: [relaySegment], dailyOnly: true }))
+    view('?device=8&metric=energy&channel=main')
+
+    expect(await screen.findByText(/The relay measures energy per day only\. Choose the Daily resolution/)).toBeInTheDocument()
+    expect(screen.queryByRole('table', { name: /by period/ })).not.toBeInTheDocument()
+    expect(screen.queryByText('No readings were recorded in this range.')).not.toBeInTheDocument()
+  })
+
+  it('shows measured and estimated energy side by side for power by day, with only the estimate for today', async () => {
+    const estimate = (wh: number) => ({ status: 'incomplete' as const, basis: 'powerIntegration' as const, wh: null, positiveWh: wh, negativeWh: 0 })
+    vi.spyOn(api, 'logicalHistory').mockImplementation(async (_, id, request) => history(id, request, [
+      day('2026-11-25', '2026-11-24T22:00:00Z', { average: 30, minimum: 0, maximum: 2000, coverage: 0.01, coveredSeconds: 864, quality: 'incomplete',
+        energy: estimate(260), dailyMeasured: measured(23170) }),
+      day('2026-11-26', '2026-11-25T22:00:00Z', { average: 40, minimum: 0, maximum: 1500, coverage: 0.02, coveredSeconds: 1728, quality: 'incomplete',
+        energy: estimate(500), dailyMeasured: none }),
+    ], { daily: { wh: 23170, measuredDays: 1, missingDays: 1 } }))
+    view('?device=8&metric=activePower&channel=main&range=7d&res=day')
+
+    const section = await screen.findByRole('region', { name: 'Measured and estimated energy' })
+    expect(within(section).getByText(/Solid bars are the daily totals measured by the relay\. Today has only the estimate\./)).toBeInTheDocument()
+    expect(within(section).getByRole('img', { name: /measured and estimated energy/ })).toBeInTheDocument()
+    expect(within(section).getAllByRole('cell').map(cell => cell.textContent)).toEqual([
+      'Measured 23.17 kWh, Estimated 0.26 kWh (partial) · Incomplete coverage (1%)', 'Estimated 0.5 kWh (partial) · Incomplete coverage (2%)'])
+    const measuredSum = screen.getByText('Measured energy', { selector: 'dt' }).closest('div')!
+    expect(measuredSum).toHaveTextContent('23.17 kWh')
+    expect(measuredSum).toHaveTextContent('daily totals from the relay')
+    const estimatedSum = screen.getByText('Estimated energy', { selector: 'dt' }).closest('div')!
+    expect(estimatedSum).toHaveTextContent('0.76 kWh')
+    expect(estimatedSum).toHaveTextContent('partial, from power readings')
   })
 })
 

@@ -258,6 +258,13 @@ function describe(row: BucketRow, unit: string | null, kind: 'measurement' | 'en
     : `Average ${formatValue(row.average, unit)}, minimum ${formatValue(row.minimum, unit)}, maximum ${formatValue(row.maximum, unit)}${quality}`
 }
 
+/** Measured daily totals from the relay: their sum and how many days of the range have one. Never mixed with an estimate. */
+function dailyItem(summary: Summary) {
+  const days = (count: number) => `${count} ${count === 1 ? 'day' : 'days'}`
+  return { label: 'Measured energy', value: formatValue(summary.dailyWh === null ? null : summary.dailyWh / 1000, 'kWh'),
+    note: `daily totals from the relay · ${days(summary.dailyDays)} measured${summary.dailyMissingDays ? `, ${days(summary.dailyMissingDays)} without` : ''}` }
+}
+
 /** Range statistics from backend buckets, weighted by covered seconds. Incomplete totals are labelled as such. */
 export function SummaryStats({ summary, unit, aggregation, power }: { summary: Summary; unit: string | null; aggregation: MetricAggregation; power: boolean }) {
   const coverage = summary.elapsedSeconds > 0 ? formatPercent(summary.coverage) : '—'
@@ -266,10 +273,13 @@ export function SummaryStats({ summary, unit, aggregation, power }: { summary: S
   if (aggregation === 'gauge') {
     items.push({ label: 'Average', value: formatValue(summary.average, unit), note: 'time-weighted' })
     items.push({ label: 'Minimum', value: formatValue(summary.minimum, unit) }, { label: 'Maximum', value: formatValue(summary.maximum, unit) })
+    if (power && summary.dailyDays + summary.dailyMissingDays > 0) items.push(dailyItem(summary))
     if (power) items.push({ label: 'Estimated energy', value: formatValue(summary.estimatedWh === null ? null : summary.estimatedWh / 1000, 'kWh'),
       note: summary.estimatedWh === null ? undefined : summary.estimatedComplete ? 'from power readings' : 'partial, from power readings' })
   } else if (aggregation === 'boolean') {
     items.push({ label: 'ON duration', value: formatHours(summary.onSeconds) }, { label: 'Covered duration', value: formatHours(summary.coveredSeconds) })
+  } else if (summary.dailyDays + summary.dailyMissingDays > 0) {
+    items.push(dailyItem(summary))
   } else {
     items.push({ label: 'Measured energy', value: formatValue(summary.measuredWh === null ? null : summary.measuredWh / 1000, 'kWh'),
       note: summary.measuredWh === null ? undefined : summary.measuredComplete ? 'device counter' : 'partial, device counter' })

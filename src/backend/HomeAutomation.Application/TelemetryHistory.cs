@@ -20,7 +20,8 @@ public sealed record HistoryQuery(
 /// <summary>
 /// One physical telemetry series. Hourly and daily history never combines different series. When a subject reports
 /// a metric through more than one source stream, <see cref="Preferred"/> marks the stream that a selector by subject
-/// and metric returns.
+/// and metric returns. Measured daily totals of a device (<c>EnergyBasis</c> providerDaily) have no telemetry series; they are
+/// listed with the negative device id as <see cref="SeriesId"/>.
 /// </summary>
 public sealed record HistorySeriesInfo(
     long SeriesId,
@@ -46,7 +47,8 @@ public sealed record RawHistoryPoint(
 
 /// <summary>Energy for one bucket. Measured and estimated values are never combined.</summary>
 /// <param name="Status">measured, estimated, incomplete or noData.</param>
-/// <param name="Basis">counter or powerIntegration.</param>
+/// <param name="Basis">counter, powerIntegration, or providerDaily (a daily total measured by the device itself and archived per
+/// local day, prompt 0095; daily buckets only).</param>
 public sealed record HistoryEnergy(string Status, string Basis, double? Wh, double? PositiveWh, double? NegativeWh);
 
 /// <summary>
@@ -74,7 +76,11 @@ public sealed record HistoryBucket(
     HistoryEnergy? Energy,
     bool Provisional,
     IReadOnlyList<string> Flags,
-    IReadOnlyList<long>? SeriesIds = null);
+    IReadOnlyList<long>? SeriesIds = null,
+    HistoryEnergy? DailyMeasured = null);
+
+/// <summary>Measured daily totals over a range: their sum, the days with a measurement and the days without one.</summary>
+public sealed record HistoryDailySummary(double? Wh, int MeasuredDays, int MissingDays);
 
 public sealed record HistoryResult(
     HistorySeriesInfo Series,
@@ -86,7 +92,9 @@ public sealed record HistoryResult(
     double IncompleteBelowCoverage,
     IReadOnlyList<RawHistoryPoint>? Points,
     IReadOnlyList<HistoryBucket>? Buckets,
-    DateTimeOffset? NextAfter);
+    DateTimeOffset? NextAfter,
+    bool DailyOnly = false,
+    HistoryDailySummary? Daily = null);
 
 public enum HistoryReadStatus { Found, NotFound, Ambiguous, Unsupported, InvalidTimeZone, TooLarge, SchemaPending }
 

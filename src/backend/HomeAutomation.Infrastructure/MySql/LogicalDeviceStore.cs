@@ -694,6 +694,12 @@ public sealed class LogicalDeviceStore(Database database, Migrations migrations,
         }).ToList();
         var rooms = (await rows.ReadAsync<long>()).ToHashSet();
         var series = (await rows.ReadAsync<SeriesMetricRow>()).Where(row => row.Metric is not null).ToList();
+        // Devices with measured daily totals (the eWeLink relays' archive) offer Energy as well, read per day (prompt 0095).
+        // The multiple-result reader is fully read; close it before the next command on this connection.
+        rows.Dispose();
+        foreach (var (device, endpoint) in await MeasuredDailyHistory.EndpointsAsync(db, tx, property, ct))
+            if (!series.Any(row => row.DeviceId == device && row.Metric == Metric.Energy))
+                series.Add(new(device, endpoint, nameof(Metric.Energy)));
         var byDevice = endpoints.ToLookup(endpoint => endpoint.DeviceId);
         return new(devices.ToDictionary(device => device.Id, device => new PhysicalDevice(device.Id, device.Name, device.Kind, device.Manufacturer,
             device.Model, device.RoomId, device.Provider, device.Retired != 0, byDevice[device.Id].Select(endpoint => new PhysicalEndpoint(endpoint.Id, endpoint.Name,

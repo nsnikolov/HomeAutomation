@@ -96,3 +96,4 @@ This index lists substantial Codex development prompts in sequence. Each linked 
 92. 2026-12-19 · [Нощна задача: тестове и CI, после останалите страници в новия стил](0092-overnight-tests-ci-page-restyle.md)
 93. 2026-12-31 · [eWeLink: ръчна проба за дневните kWh за 100 дни (hundredDaysKwh)](0093-ewelink-hundred-days-kwh-probe.md)
 94. 2026-12-31 · [eWeLink: автоматичен архив на измерените дневни kWh (hundredDaysKwh), импорт на експортите](0094-ewelink-measured-daily-energy-archive.md)
+95. 2026-12-31 · [History: измерените дневни kWh от eWeLink релетата](0095-history-measured-daily-energy.md)

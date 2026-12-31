@@ -252,7 +252,8 @@ export type MetricAggregation = 'gauge' | 'boolean' | 'status' | 'dailyResetCoun
 export type LogicalMetric = { channelKey: string; metric: Metric; unit: string | null; aggregation: MetricAggregation; current: boolean }
 export type HistoryQuality = 'complete' | 'incomplete' | 'noData' | 'notAggregated'
 export type HistoryEnergy = {
-  status: 'measured' | 'estimated' | 'incomplete' | 'noData'; basis: 'counter' | 'powerIntegration'
+  /** providerDaily: a daily total measured by the device itself (the eWeLink relays' archive), daily buckets only. */
+  status: 'measured' | 'estimated' | 'incomplete' | 'noData'; basis: 'counter' | 'powerIntegration' | 'providerDaily'
   wh: number | null; positiveWh: number | null; negativeWh: number | null
 }
 export type HistoryBucket = {
@@ -261,7 +262,10 @@ export type HistoryBucket = {
   mean: number | null; firstObservedAt: string | null; lastObservedAt: string | null; lastValue: number | null
   onSeconds: number | null; transitions: number | null; energy: HistoryEnergy | null; provisional: boolean; flags: string[]
   seriesIds?: number[] | null
+  /** Power at daily resolution: the device's measured daily total, beside the estimate and never added to it. */
+  dailyMeasured?: HistoryEnergy | null
 }
+export type HistoryDailySummary = { wh: number | null; measuredDays: number; missingDays: number }
 export type LogicalHistorySegment = {
   assignmentId: number; deviceId: number; deviceName: string; endpointId: number | null; from: string; to: string | null
   status: 'available' | 'unsupported' | 'ambiguous'; seriesId: number | null; source: string | null
@@ -277,6 +281,8 @@ export type LogicalHistory = {
   logicalDeviceId: number; name: string; channelKey: string; metric: Metric; unit: string | null; aggregation: MetricAggregation
   resolution: 'raw' | 'hour' | 'day'; from: string; to: string; timeZone: string; incompleteBelowCoverage: number
   segments: LogicalHistorySegment[]; points: LogicalRawPoint[] | null; buckets: HistoryBucket[] | null; nextAfter: string | null
+  /** The measurement exists only per day (measured daily totals): hourly and raw views have nothing to show. */
+  dailyOnly?: boolean; daily?: HistoryDailySummary | null
 }
 export type ReplacementCandidate = {
   deviceId: number; name: string; provider: string; manufacturer: string; model: string; kind: string; roomId: number | null

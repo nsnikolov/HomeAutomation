@@ -183,6 +183,9 @@ function HistoryView({ property, choice, window, compared, stream = null, onStre
     })]
   const power = history.unit === 'W' && metric.aggregation === 'gauge'
   const energy = isEnergyMetric(metric.aggregation)
+  // Measured daily totals from the relay: the energy itself (providerDaily), or beside the power estimate at daily resolution.
+  const relayDaily = history.buckets?.some(bucket => bucket.energy?.basis === 'providerDaily') ?? false
+  const powerDaily = power && rows.some(row => row.bucket.dailyMeasured)
   const empty = rows.length > 0 && rows.every(row => row.quality === 'noData' || row.quality === 'notReported')
   const unaggregated = rows.length > 0 && rows.every(row => row.quality === 'notAggregated')
 
@@ -197,7 +200,9 @@ function HistoryView({ property, choice, window, compared, stream = null, onStre
       {' '}from {formatInstant(Date.parse(segment.from), property.timeZone)}{segment.to ? ` until ${formatInstant(Date.parse(segment.to), property.timeZone)}` : ''}.
       Earlier readings stay available.</p>)}
     {comparisons.some(query => query.isError) && <p role="alert" className="muted">Some compared devices could not be loaded.</p>}
-    {window.resolution === 'raw' ? <RawSection history={history} window={window} property={property} markers={markers} title={title} />
+    {history.dailyOnly ? <p className="chart-empty" role="status">The relay measures energy per day only. Choose the Daily resolution
+      (Last 7 days or a longer range).</p>
+      : window.resolution === 'raw' ? <RawSection history={history} window={window} property={property} markers={markers} title={title} />
       : unaggregated ? <p className="chart-empty" role="status">History for this range has not been aggregated yet.</p>
         : empty ? <p className="chart-empty" role="status">No readings were recorded in this range.</p>
           : <>
@@ -206,14 +211,20 @@ function HistoryView({ property, choice, window, compared, stream = null, onStre
               : energy ? <EnergyChart label={`${title}, interval energy`} markers={markers}
                 series={series.map(item => ({ key: item.key, name: item.name, rows: item.rows, basis: 'measured' }))} />
                 : <MeasurementChart series={series} markers={markers} label={`${title}, average with minimum and maximum`} />}
-            <Legend kind={metric.aggregation === 'boolean' ? 'relay' : energy ? 'measured' : 'measurement'} series={series} />
-            {power && <section aria-label="Estimated energy">
-              <h3>Estimated energy</h3>
+            <Legend kind={metric.aggregation === 'boolean' ? 'relay' : energy ? relayDaily ? 'relayDaily' : 'measured' : 'measurement'} series={series} />
+            {relayDaily && <p className="muted">Daily totals measured by the relay itself and archived once a day. Today is still open and has
+              no measured total yet. Days without a total stay empty; they are not zero.</p>}
+            {power && <section aria-label={powerDaily ? 'Measured and estimated energy' : 'Estimated energy'}>
+              <h3>{powerDaily ? 'Measured and estimated energy' : 'Estimated energy'}</h3>
+              {powerDaily && <p className="muted">Solid bars are the daily totals measured by the relay. Today has only the estimate.</p>}
               <p className="muted">Integrated from power readings over covered time. It is an estimate, not a meter reading, and is never combined
                 with measured energy. Hatched bars are estimates; translucent bars with a dashed outline are partial.</p>
-              <EnergyChart label={`${title}, estimated energy`} markers={markers}
-                series={series.map(item => ({ key: item.key, name: item.name, rows: item.rows, basis: 'estimated' }))} />
-              <BucketTable caption={`${title} estimated energy`} kind="energy" series={series} />
+              <EnergyChart label={`${title}, ${powerDaily ? 'measured and estimated' : 'estimated'} energy`} markers={markers}
+                series={[
+                  ...(powerDaily ? [{ key: `${series[0].key}-measured`, name: `${series[0].name} (measured by the relay)`, rows: series[0].rows, basis: 'measured' as const }] : []),
+                  ...series.map(item => ({ key: item.key, name: powerDaily ? `${item.name} (estimated)` : item.name, rows: item.rows, basis: 'estimated' as const })),
+                ]} />
+              <BucketTable caption={`${title} ${powerDaily ? 'measured and estimated' : 'estimated'} energy`} kind="energy" series={series} />
             </section>}
             <QualityStrip rows={rows} period={window.resolution} />
             <BucketTable caption={`${title} by period`} kind={metric.aggregation === 'boolean' ? 'relay' : energy ? 'energy' : 'measurement'} series={series} />
@@ -270,13 +281,14 @@ function Sources({ history, timeZone }: { history: LogicalHistory; timeZone: str
   </details>
 }
 
-function Legend({ kind, series }: { kind: 'measurement' | 'measured' | 'relay'; series: ComparisonSeries[] }) {
+function Legend({ kind, series }: { kind: 'measurement' | 'measured' | 'relayDaily' | 'relay'; series: ComparisonSeries[] }) {
   return <ul className="chart-legend history-legend">
     {kind === 'relay' ? <>
       <li><span className="legend-swatch legend-on" />ON</li><li><span className="legend-swatch legend-off" />OFF</li>
       <li><span className="legend-swatch legend-unknown" />No coverage</li>
     </> : series.map((item, index) => <li key={item.key}><span className={`legend-line legend-line-${index}`} />{item.name}
-      {kind === 'measured' ? ' — measured by the device counter' : series.length === 1 ? ' — average' : ''}</li>)}
+      {kind === 'measured' ? ' — measured by the device counter' : kind === 'relayDaily' ? ' — daily total measured by the relay'
+        : series.length === 1 ? ' — average' : ''}</li>)}
     {kind === 'measurement' && series.length === 1 && <li><span className="legend-swatch legend-band" />Minimum to maximum</li>}
   </ul>
 }

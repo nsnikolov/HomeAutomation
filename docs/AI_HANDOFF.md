@@ -1,6 +1,6 @@
 # Home Automation development handoff
 
-Updated 2026-12-31 (0094). [AGENTS.md](../AGENTS.md) contains the shared development rules. This file records shipped behavior and the latest verified state. The [roadmap](architecture/08-implementation-roadmap.md) records intended future work.
+Updated 2026-12-31 (0095). [AGENTS.md](../AGENTS.md) contains the shared development rules. This file records shipped behavior and the latest verified state. The [roadmap](architecture/08-implementation-roadmap.md) records intended future work.
 
 ## Current implementation
 
@@ -81,6 +81,11 @@ Updated 2026-12-31 (0094). [AGENTS.md](../AGENTS.md) contains the shared develop
   - **Import:** `--import-ewelink-export=<xlsx> --device=<id> --exported-on=yyyy-MM-dd [--dry-run]` (zip and XML readers, no new dependency). It inserts only missing days in exported-on − 99 … − 1 with source `export`. The commands for the four 2026-12-31 exports are in `data/ewelink-exports/README.md` (the files are committed as test data).
   - **Readers:** `DeviceEnergyDays` takes a closed day's measured value as `measured` with coverage 1 (the card, the report); today and days without one stay estimates („оценка“). The worker now computes yesterday without a row and gaps after a device's first day within 7 days. Report sums that mix both stay labelled as estimates. History still shows only telemetry (power estimate).
   - **Not done on the NAS:** migration 032, enabling, the import. Nothing was sent to a relay.
+- **History shows the measured daily kWh (2026-12-31)** — see [prompt 0095](prompts/0095-history-measured-daily-energy.md) and [historical telemetry](architecture/10-historical-telemetry.md#energy). No migration; no relay request; the 0094 archive and worker are unchanged.
+  - **Basis `providerDaily`** (`MeasuredDailyHistory`) from `device_energy_measured_days`: per property-local day only (DST days included); a day with a row is `measured`, a day without one and today are `noData`; Hour and Raw return `dailyOnly`. A logical day with a replacement is `incomplete` with `deviceReplaced` (a daily total cannot be split); a partly assigned day is `incomplete` with `unassigned`.
+  - **Listing:** `history/series` adds Energy (series id = − device id, source `ewelink-daily`) for a device with measured days and no Energy series; logical devices list Energy for such relays.
+  - **Summary:** `daily` = measured Wh, days with and without a measurement. At Day resolution, W gauges carry `dailyMeasured` beside the power estimate; they are never added.
+  - **Page:** Energy shows solid daily bars and „Measured energy · daily totals from the relay“; Hour/Raw show one sentence asking for the daily resolution; Active power by day shows „Measured and estimated energy“ (solid measured, hatched estimate; today only the estimate).
 - **Tests, CI and page restyle (2026-12-19, overnight)** — see [prompt 0092](prompts/0092-overnight-tests-ci-page-restyle.md) and the [progress](../prompt-results/overnight-2026-12-19-progress.md). No migration.
   - **Tests:** every backend test runs, including the opt-in MySQL fixtures prepared by `tests/mysql-fixtures.sh` (throwaway server only, never port 3306). `.github/workflows/ci.yml` runs the backend against `mysql:8.4` and the frontend lint (`scripts/lint.mjs`, no dependency), type-check (`src` and `e2e`), Vitest, build and Playwright. See [testing and CI](development/testing-and-ci.md). CI has not run on GitHub yet (no push).
   - **E2E:** `@playwright/test` and `@axe-core/playwright` (the only new dev dependencies). `e2e/*.e2e.ts` runs against `vite preview` with a mocked API (`e2e/support/mock-api.ts`), Europe/Sofia, bg-BG and a fixed clock. Tests fail on unhandled requests or console errors, and commands are mocked (only the request is checked). axe WCAG 2.1 A/AA on 12 pages: no violations at any level.
@@ -268,6 +273,12 @@ Keep manual commands on provider pages and behind explicit authorization. Record
 - Use the [roadmap](architecture/08-implementation-roadmap.md) for new work when requested. Do not treat its future architecture as deployed.
 
 ## Verification baseline
+
+- **History measured daily energy 0095 (2026-12-31)**: 
+  - Release build: 0 warnings. Windows without fixtures: 425 + 107 passed. Linux (`dotnet/sdk:10.0` with a throwaway `mysql:8.4` on port 3307 and every fixture): 499 + 113 passed, none skipped.
+  - New tests: 5 pure `MeasuredDailyHistoryTests` (measured and missing days, today open, 25- and 23-hour DST days, a replacement day partial with its neighbours on their own devices, partly assigned and unassigned days, sums of measured days only) and one logical MySQL test (series and metrics only with measured days, physical and logical Day buckets, Hour/Raw `dailyOnly`, the replacement day, power by day with `dailyMeasured` beside the estimate, a relay without days unchanged).
+  - Frontend: lint, type-check, Vitest 318 (5 new), build and Playwright 51/51 passed.
+  - No relay, eWeLink account, NAS or push was involved.
 
 - **eWeLink measured daily energy archive 0094 (2026-12-31)**:
   - Release build: 0 warnings. Windows without fixtures: 420 + 107 passed. Linux (`dotnet/sdk:10.0` with a throwaway `mysql:8.4` on port 3307 and every fixture): 493 + 113 passed, none skipped.

@@ -354,6 +354,100 @@ public sealed class LogicalDeviceMySqlTests
         Assert.Null(voltage.Reading);
     }
 
+    [LogicalMySqlFact]
+    public async Task MeasuredDailyTotalsAreDailyOnlyKeptApartFromTheEstimateAndNeverSplitAcrossAReplacement()
+    {
+        // Prompt 0095: the eWeLink relays' measured daily kWh (migration 032) in logical history. Now is 26.11 20:00 Sofia.
+        var fixture = await FixtureAsync("Europe/Sofia");
+        var estimateFrom = new DateTimeOffset(2026, 11, 23, 8, 0, 0, TimeSpan.Zero);
+        var (relayA, _) = await DeviceAsync(fixture, "ewelink", "daily-a", [("main", [Capability.Switch, Capability.PowerMeasurement])],
+            Every(estimateFrom, estimateFrom.AddHours(2), 5, at => [("main", Sample.Numeric(Metric.ActivePower, at, 500))]));
+        var (plain, _) = await DeviceAsync(fixture, "ewelink", "daily-none", [("main", [Capability.Switch, Capability.PowerMeasurement])],
+            [("main", Sample.Numeric(Metric.ActivePower, estimateFrom, 100))]);
+        var store = Store(fixture);
+        await store.ExecuteInitializationAsync(fixture.Property, default);
+        // The replacement relay is discovered after initialization and installed on 24.11 at 12:00 local time.
+        var (relayB, _) = await DeviceAsync(fixture, "ewelink", "daily-b", [("main", [Capability.Switch, Capability.PowerMeasurement])], []);
+        var logical = await LogicalForAsync(fixture, relayA);
+        var withoutDays = await LogicalForAsync(fixture, plain);
+
+        Assert.DoesNotContain((await store.GetAsync(fixture.Property, fixture.Owner, logical, default))!.Device.Metrics!,
+            item => item.Metric == Metric.Energy);
+        Assert.DoesNotContain(await Reader().SeriesAsync(fixture.Property, null, Metric.Energy, default), item => item.EnergyBasis == "providerDaily");
+
+        await using (var db = await fixture.Admin.OpenAsync(default))
+            await db.ExecuteAsync("""
+                INSERT INTO device_energy_measured_days(device_id,property_id,local_date,kwh,source,updated_at_utc) VALUES
+                  (@relayA,@property,'2026-11-22',10.25,'device',UTC_TIMESTAMP(6)),
+                  (@relayA,@property,'2026-11-23',7.50,'export',UTC_TIMESTAMP(6)),
+                  (@relayA,@property,'2026-11-24',4.00,'device',UTC_TIMESTAMP(6)),
+                  (@relayB,@property,'2026-11-24',6.00,'device',UTC_TIMESTAMP(6)),
+                  (@relayB,@property,'2026-11-26',1.00,'device',UTC_TIMESTAMP(6));
+                """, new { relayA, relayB, property = fixture.Property });
+
+        var series = Assert.Single(await Reader().SeriesAsync(fixture.Property, null, Metric.Energy, default), item => item.DeviceId == relayA);
+        Assert.Equal((-relayA, "providerDaily", "kWh", "ewelink-daily"), (series.SeriesId, series.EnergyBasis, series.Unit, series.Source));
+        Assert.DoesNotContain(await Reader().SeriesAsync(fixture.Property, null, Metric.Energy, default), item => item.DeviceId == plain);
+        Assert.Contains((await store.GetAsync(fixture.Property, fixture.Owner, logical, default))!.Device.Metrics!, item => item.Metric == Metric.Energy);
+        Assert.DoesNotContain((await store.GetAsync(fixture.Property, fixture.Owner, withoutDays, default))!.Device.Metrics!,
+            item => item.Metric == Metric.Energy);
+
+        // The physical read by the listed series id.
+        HistoryQuery Days(HistorySelector selector, DateOnly from, DateOnly to) => new(selector, HistoryResolution.Day, Now, Now, from, to);
+        var physical = (await Reader().ReadAsync(fixture.Property, Days(new(-relayA, null, null, null, null), new(2026, 11, 22), new(2026, 11, 25)), default)).Result!;
+        Assert.Equal([10250d, 7500d, 4000d, null], physical.Buckets!.Select(bucket => bucket.Energy!.Wh));
+        Assert.Equal((21750d, 3, 1), (physical.Daily!.Wh!.Value, physical.Daily.MeasuredDays, physical.Daily.MissingDays));
+        var physicalHour = (await Reader().ReadAsync(fixture.Property, new(new(-relayA, null, null, null, null), HistoryResolution.Hour,
+            estimateFrom, estimateFrom.AddHours(2)), default)).Result!;
+        Assert.True(physicalHour.DailyOnly);
+        Assert.Empty(physicalHour.Buckets!);
+
+        var current = (await store.GetAsync(fixture.Property, fixture.Owner, logical, default))!.Device.Current.Single();
+        var cutover = new DateTimeOffset(2026, 11, 24, 10, 0, 0, TimeSpan.Zero);
+        Assert.Equal(LogicalChangeStatus.Done, (await store.ReplaceAsync(fixture.Property, fixture.Owner, logical,
+            new("main", current.Id, relayB, null, cutover, "New relay", true), default)).Status);
+        await Rollups(fixture).ExecuteBackfillAsync(await Rollups(fixture).PlanBackfillAsync(new(fixture.Property, null, null, null), default), default);
+
+        var selector = new HistorySelector(null, null, null, null, Metric.Energy);
+        var energy = (await store.HistoryAsync(fixture.Property, logical, "main", Metric.Energy,
+            Days(selector, new(2026, 11, 21), new(2026, 11, 26)), default)).Result!;
+        Assert.False(energy.DailyOnly);
+        Assert.All(energy.Buckets!, bucket => Assert.Equal("providerDaily", bucket.Energy!.Basis));
+        Assert.Equal(["noData", "measured", "measured", "incomplete", "noData", "noData"], energy.Buckets!.Select(bucket => bucket.Energy!.Status));
+        Assert.Equal([null, 10250d, 7500d, null, null, null], energy.Buckets!.Select(bucket => bucket.Energy!.Wh));
+        Assert.Contains("deviceReplaced", energy.Buckets![3].Flags);
+        Assert.Contains("partialPeriod", energy.Buckets![5].Flags);
+        Assert.Equal(new DateTimeOffset(2026, 11, 20, 22, 0, 0, TimeSpan.Zero), energy.Buckets![0].Start);
+        Assert.Equal((17750d, 2, 4), (energy.Daily!.Wh!.Value, energy.Daily.MeasuredDays, energy.Daily.MissingDays));
+        Assert.All(energy.Segments, segment => Assert.Equal("ewelink-daily", segment.Source));
+
+        var hourly = (await store.HistoryAsync(fixture.Property, logical, "main", Metric.Energy,
+            new(selector, HistoryResolution.Hour, estimateFrom, estimateFrom.AddHours(2)), default)).Result!;
+        Assert.True(hourly.DailyOnly);
+        Assert.Empty(hourly.Buckets!);
+        var raw = (await store.HistoryAsync(fixture.Property, logical, "main", Metric.Energy,
+            new(selector, HistoryResolution.Raw, estimateFrom, estimateFrom.AddHours(2)), default)).Result!;
+        Assert.True(raw.DailyOnly);
+        Assert.Empty(raw.Points!);
+
+        // Power at daily resolution carries the measured total beside the estimate; the summary sums measured days only.
+        var power = (await store.HistoryAsync(fixture.Property, logical, "main", Metric.ActivePower,
+            Days(new(null, null, null, null, Metric.ActivePower), new(2026, 11, 22), new(2026, 11, 26)), default)).Result!;
+        var day23 = power.Buckets!.Single(bucket => bucket.Date == new DateOnly(2026, 11, 23));
+        Assert.Equal("powerIntegration", day23.Energy!.Basis);
+        Assert.InRange(day23.Energy.PositiveWh!.Value, 1, 1100); // at most 2 h at 500 W, whatever the hold
+        Assert.Equal(("measured", "providerDaily", 7500d), (day23.DailyMeasured!.Status, day23.DailyMeasured.Basis, day23.DailyMeasured.Wh!.Value));
+        Assert.Equal("incomplete", power.Buckets!.Single(bucket => bucket.Date == new DateOnly(2026, 11, 24)).DailyMeasured!.Status);
+        Assert.Equal("noData", power.Buckets!.Single(bucket => bucket.Date == new DateOnly(2026, 11, 26)).DailyMeasured!.Status);
+        Assert.Equal((17750d, 2, 3), (power.Daily!.Wh!.Value, power.Daily.MeasuredDays, power.Daily.MissingDays));
+
+        // A relay without measured days keeps the ordinary power history with nothing attached.
+        var other = (await store.HistoryAsync(fixture.Property, withoutDays, "main", Metric.ActivePower,
+            Days(new(null, null, null, null, Metric.ActivePower), new(2026, 11, 22), new(2026, 11, 26)), default)).Result!;
+        Assert.All(other.Buckets!, bucket => Assert.Null(bucket.DailyMeasured));
+        Assert.Null(other.Daily);
+    }
+
     private static async Task<Fixture> FixtureAsync(string zone)
     {
         var admin = Admin();

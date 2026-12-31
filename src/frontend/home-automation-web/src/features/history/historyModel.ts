@@ -1,5 +1,5 @@
 import { formatCalendarDate, formatCalendarMonth, formatDateTime, formatDayTime, formatTime } from '../../shared/dates'
-import type { HistoryBucket, HistoryQuality, LogicalHistorySegment, LogicalRawPoint, MetricAggregation } from '../../shared/types'
+import type { HistoryBucket, HistoryEnergy, HistoryQuality, LogicalHistorySegment, LogicalRawPoint, MetricAggregation } from '../../shared/types'
 import type { LogicalHistoryRequest } from '../../shared/api'
 
 /** Matches the backend threshold. Buckets and summaries below it are incomplete. */
@@ -169,6 +169,13 @@ export type Summary = {
   coverage: number; sampleCount: number; onSeconds: number | null
   measuredWh: number | null; measuredComplete: boolean; estimatedWh: number | null; estimatedNegativeWh: number | null
   estimatedComplete: boolean; notAggregated: boolean; incompleteBuckets: number; noDataBuckets: number; buckets: number
+  /** Measured daily totals (providerDaily, as the energy itself or beside a power estimate): sum and days with and without one. */
+  dailyWh: number | null; dailyDays: number; dailyMissingDays: number
+}
+
+/** The measured daily total of a bucket: its own energy for an Energy series, or the one carried beside a power estimate. */
+export function dailyEnergy(bucket: HistoryBucket) {
+  return bucket.energy?.basis === 'providerDaily' ? bucket.energy : bucket.dailyMeasured ?? null
 }
 
 export function elapsedSeconds(bucket: HistoryBucket, now: number) {
@@ -181,7 +188,12 @@ export function summarize(buckets: readonly HistoryBucket[], now: number): Summa
   let measured: number | null = null, estimated: number | null = null, negative: number | null = null
   let measuredComplete = buckets.length > 0, estimatedComplete = buckets.length > 0
   let notAggregated = false, incomplete = 0, noData = 0
+  let daily: number | null = null, dailyDays = 0, dailyMissing = 0
   for (const bucket of buckets) {
+    const measuredDay = dailyEnergy(bucket)
+    if (measuredDay) {
+      if (measuredDay.status === 'measured' && measuredDay.wh !== null) { daily = (daily ?? 0) + measuredDay.wh; dailyDays++ } else dailyMissing++
+    }
     if (bucket.average !== null && bucket.coveredSeconds > 0) {
       weighted += bucket.average * bucket.coveredSeconds
       weightedSeconds += bucket.coveredSeconds
@@ -196,7 +208,7 @@ export function summarize(buckets: readonly HistoryBucket[], now: number): Summa
     if (bucket.quality === 'incomplete') incomplete++
     if (bucket.quality === 'noData') noData++
     const energy = bucket.energy
-    if (energy?.basis === 'counter') {
+    if (energy?.basis === 'counter' || energy?.basis === 'providerDaily') {
       if (energy.wh !== null) measured = (measured ?? 0) + energy.wh
       if (energy.status !== 'measured') measuredComplete = false
     } else measuredComplete = false
@@ -211,7 +223,18 @@ export function summarize(buckets: readonly HistoryBucket[], now: number): Summa
     coverage: elapsed > 0 ? Math.min(1, covered / elapsed) : 0, sampleCount: samples, onSeconds: on,
     measuredWh: measured, measuredComplete, estimatedWh: estimated, estimatedNegativeWh: negative, estimatedComplete, notAggregated,
     incompleteBuckets: incomplete, noDataBuckets: noData, buckets: buckets.length,
+    dailyWh: daily, dailyDays, dailyMissingDays: dailyMissing,
   }
+}
+
+/** A month of measured daily totals: their sum, measured only when every day of the month is. */
+function monthlyDaily(items: readonly HistoryBucket[], energy: (bucket: HistoryBucket) => HistoryEnergy | null): HistoryEnergy | null {
+  const days = items.map(energy).filter((item): item is HistoryEnergy => item !== null)
+  if (days.length === 0) return null
+  const measured = days.filter(item => item.status === 'measured' && item.wh !== null)
+  return { basis: 'providerDaily', positiveWh: null, negativeWh: null,
+    wh: measured.length ? measured.reduce((total, item) => total + item.wh!, 0) : null,
+    status: measured.length === 0 ? 'noData' : measured.length === days.length ? 'measured' : 'incomplete' }
 }
 
 /** Calendar months built from property-local daily buckets. A month is complete only when its days together are. */
@@ -227,7 +250,8 @@ export function monthly(days: readonly HistoryBucket[], now: number): HistoryBuc
       : items.every(item => item.quality === 'noData') ? 'noData' : summary.coverage < incompleteBelow ? 'incomplete' : 'complete'
     const counter = items.some(item => item.energy?.basis === 'counter')
     const power = items.some(item => item.energy?.basis === 'powerIntegration')
-    const energy = counter ? {
+    const providerDaily = items.some(item => item.energy?.basis === 'providerDaily')
+    const energy = providerDaily ? monthlyDaily(items, item => item.energy?.basis === 'providerDaily' ? item.energy : null) : counter ? {
       basis: 'counter' as const, wh: summary.measuredWh, positiveWh: null, negativeWh: null,
       status: summary.measuredWh === null ? 'noData' as const : summary.measuredComplete && quality === 'complete' ? 'measured' as const : 'incomplete' as const,
     } : power ? {
@@ -245,6 +269,7 @@ export function monthly(days: readonly HistoryBucket[], now: number): HistoryBuc
       transitions: items.some(item => item.transitions !== null) ? items.reduce((total, item) => total + (item.transitions ?? 0), 0) : null,
       energy, provisional: items.some(item => item.provisional), flags,
       seriesIds: [...new Set(items.flatMap(item => item.seriesIds ?? []))],
+      dailyMeasured: monthlyDaily(items, item => item.dailyMeasured ?? null),
     }
   })
 }
@@ -280,7 +305,10 @@ export function bucketRows(buckets: readonly HistoryBucket[], resolution: ViewRe
     const valued = bucket.quality === 'complete' || bucket.quality === 'incomplete'
     const energy = bucket.energy
     const elapsed = elapsedSeconds(bucket, now)
-    const measured = energy?.basis === 'counter' && energy.wh !== null && energy.status !== 'noData' ? energy.wh / 1000 : null
+    // Counter energy, or a measured daily total (its own energy, or carried beside a power estimate at daily resolution).
+    const daily = bucket.dailyMeasured?.wh != null && bucket.dailyMeasured.status !== 'noData' ? bucket.dailyMeasured : null
+    const measured = (energy?.basis === 'counter' || energy?.basis === 'providerDaily') && energy.wh !== null && energy.status !== 'noData'
+      ? energy.wh / 1000 : daily?.wh != null ? daily.wh / 1000 : null
     const estimated = energy?.basis === 'powerIntegration' && energy.positiveWh !== null && energy.status !== 'noData' ? energy.positiveWh / 1000 : null
     const negative = energy?.basis === 'powerIntegration' && energy.negativeWh ? -energy.negativeWh / 1000 : null
     return {
@@ -289,7 +317,7 @@ export function bucketRows(buckets: readonly HistoryBucket[], resolution: ViewRe
       average: valued ? bucket.average : null,
       band: valued && bucket.minimum !== null && bucket.maximum !== null ? [bucket.minimum, bucket.maximum] : null,
       minimum: valued ? bucket.minimum : null, maximum: valued ? bucket.maximum : null,
-      measuredKwh: measured, measuredPartial: measured !== null && energy?.status !== 'measured',
+      measuredKwh: measured, measuredPartial: measured !== null && (energy?.basis === 'counter' || energy?.basis === 'providerDaily' ? energy.status !== 'measured' : daily?.status !== 'measured'),
       estimatedKwh: estimated, estimatedNegativeKwh: negative, estimatedPartial: estimated !== null && energy?.status !== 'estimated',
       onHours: bucket.onSeconds !== null ? bucket.onSeconds / 3600 : null,
       offHours: bucket.onSeconds !== null ? Math.max(0, bucket.coveredSeconds - bucket.onSeconds) / 3600 : null,
